@@ -1,0 +1,875 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Valtry AI — WhatsApp Assistant</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Albert+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Albert Sans"', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+          colors: {
+            brand: {
+              50: '#eff6ff',
+              100: '#dbeafe',
+              500: '#3b82f6',
+              600: '#2563eb',
+              700: '#1d4ed8',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+
+  <!-- First-Run Setup Alert Banner -->
+  <div id="firstRunBanner" class="hidden bg-amber-500 text-slate-950 px-4 py-2.5 text-sm font-semibold flex items-center justify-between shadow-sm">
+    <div class="flex items-center gap-2">
+      <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+      <span>First-time setup: Administrator credentials have not been configured yet.</span>
+    </div>
+    <button onclick="showSetupModal()" class="btn btn-sm bg-slate-950 text-amber-300 hover:bg-slate-900 border-0">Complete Setup</button>
+  </div>
+
+  <!-- Global Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      
+      <!-- Brand & Status -->
+      <div class="flex items-center gap-3 sm:gap-4 flex-shrink-0">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white font-extrabold text-lg shadow-sm">
+            V
+          </div>
+          <div>
+            <div class="font-bold text-base tracking-tight leading-none text-slate-900">Valtry AI</div>
+            <div class="text-[11px] text-slate-500 mt-1 flex items-center gap-1 font-medium">
+              <span>WhatsApp Assistant</span>
+              <span class="text-slate-300">•</span>
+              <span id="headerServiceVersion" class="font-mono text-[10px] text-slate-400">v0.2.0</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Real-Time Sync Indicator -->
+        <span id="socketStatusPill" class="hidden sm:inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+          <span id="socketDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+          <span id="socketText">Connecting...</span>
+        </span>
+      </div>
+
+      <!-- Desktop Center Navigation Tabs -->
+      <nav class="hidden md:flex items-center gap-1">
+        <button onclick="switchTab('overview')" class="nav-tab px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100 active" data-tab="overview">Overview</button>
+        <button onclick="switchTab('whatsapp')" class="nav-tab px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100" data-tab="whatsapp">WhatsApp</button>
+        <button onclick="switchTab('contacts')" class="nav-tab px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100 flex items-center gap-1.5" data-tab="contacts">
+          <span>Contacts</span>
+          <span id="pendingContactsBadge" class="hidden px-1.5 py-0.5 bg-amber-500 text-slate-950 font-bold text-[10px] rounded-full">0</span>
+        </button>
+        <button onclick="switchTab('ai')" class="nav-tab px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100" data-tab="ai">AI Models</button>
+        <button onclick="switchTab('conversations')" class="nav-tab px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100" data-tab="conversations">History</button>
+        <button onclick="switchTab('telemetry')" class="nav-tab px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100" data-tab="telemetry">Telemetry</button>
+        <button onclick="switchTab('settings')" class="nav-tab px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100" data-tab="settings">Settings</button>
+      </nav>
+
+      <!-- Right Header Actions -->
+      <div class="flex items-center gap-3">
+        <!-- Dry Run Quick Switch -->
+        <div class="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-slate-100 rounded-lg border border-slate-200 text-xs">
+          <span class="text-slate-600 font-medium">Dry Run</span>
+          <button id="headerDryRunToggle" onclick="toggleDryRun()" class="w-8 h-4 rounded-full bg-slate-300 relative transition-colors focus-visible:outline-none" aria-label="Toggle Dry Run">
+            <span id="headerDryRunKnob" class="absolute left-0.5 top-0.5 w-3 h-3 rounded-full bg-white transition-transform shadow-xs"></span>
+          </button>
+        </div>
+
+        <!-- Auth User / Session Menu -->
+        <div id="userMenuArea" class="relative">
+          <button id="userMenuBtn" onclick="toggleUserDropdown()" class="btn btn-secondary btn-sm flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+            <span id="currentUsername">admin</span>
+            <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </button>
+          
+          <div id="userDropdown" class="hidden absolute right-0 mt-2 w-48 bg-white rounded-xl shadow-lg border border-slate-200 py-1 text-xs z-50">
+            <div class="px-3.5 py-2.5 border-b border-slate-100">
+              <div class="font-bold text-slate-900" id="dropdownUsername">admin</div>
+              <div class="text-[11px] text-slate-500 truncate" id="dropdownRole">System Administrator</div>
+            </div>
+            <button onclick="showChangePasswordModal()" class="w-full text-left px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 text-slate-700 font-medium">
+              <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+              <span>Change Password</span>
+            </button>
+            <a href="/api/docs" target="_blank" class="w-full text-left px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2 text-slate-700 font-medium">
+              <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+              <span>API Documentation</span>
+            </a>
+            <div class="border-t border-slate-100 my-1"></div>
+            <button onclick="logout()" class="w-full text-left px-3.5 py-2 text-rose-600 hover:bg-rose-50 flex items-center gap-2 font-medium">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+
+        <button id="loginBtn" onclick="showLoginModal()" class="hidden btn btn-primary btn-sm">Sign In</button>
+      </div>
+
+    </div>
+
+    <!-- Mobile Navigation Bar (Clean horizontal scroll pills) -->
+    <div class="md:hidden flex overflow-x-auto no-scrollbar px-3 py-2 border-t border-slate-200 gap-1.5 text-xs bg-slate-50/80">
+      <button onclick="switchTab('overview')" class="nav-tab px-3 py-1.5 rounded-lg whitespace-nowrap active" data-tab="overview">Overview</button>
+      <button onclick="switchTab('whatsapp')" class="nav-tab px-3 py-1.5 rounded-lg whitespace-nowrap" data-tab="whatsapp">WhatsApp</button>
+      <button onclick="switchTab('contacts')" class="nav-tab px-3 py-1.5 rounded-lg whitespace-nowrap" data-tab="contacts">Contacts</button>
+      <button onclick="switchTab('ai')" class="nav-tab px-3 py-1.5 rounded-lg whitespace-nowrap" data-tab="ai">AI Models</button>
+      <button onclick="switchTab('conversations')" class="nav-tab px-3 py-1.5 rounded-lg whitespace-nowrap" data-tab="conversations">History</button>
+      <button onclick="switchTab('telemetry')" class="nav-tab px-3 py-1.5 rounded-lg whitespace-nowrap" data-tab="telemetry">Telemetry</button>
+      <button onclick="switchTab('settings')" class="nav-tab px-3 py-1.5 rounded-lg whitespace-nowrap" data-tab="settings">Settings</button>
+    </div>
+  </header>
+
+  <!-- Notification Toast Container -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Main Content Viewport -->
+  <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+
+    <!-- TAB 1: OVERVIEW -->
+    <section id="tab-overview" class="tab-pane space-y-6">
+      
+      <!-- Top Metrics Strip -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        
+        <div class="card p-5">
+          <div class="text-xs font-bold text-slate-500 uppercase tracking-wider">WhatsApp Status</div>
+          <div class="mt-3 flex items-baseline justify-between">
+            <span id="cardWaStatusBadge" class="badge badge-disconnected">DISCONNECTED</span>
+            <span id="cardWaPhone" class="text-xs font-mono text-slate-500">Not linked</span>
+          </div>
+          <div class="mt-4 text-xs text-slate-500 flex items-center justify-between">
+            <span>Mode: <strong id="cardWaMode" class="text-slate-800 font-semibold">Live</strong></span>
+            <button onclick="switchTab('whatsapp')" class="text-blue-600 font-semibold hover:underline">Manage</button>
+          </div>
+        </div>
+
+        <div class="card p-5">
+          <div class="text-xs font-bold text-slate-500 uppercase tracking-wider">Approved Contacts</div>
+          <div class="mt-3 flex items-baseline justify-between">
+            <span id="cardApprovedContactsCount" class="text-2xl font-extrabold tracking-tight text-slate-900">0</span>
+            <span id="cardPendingPill" class="hidden text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">0 pending</span>
+          </div>
+          <div class="mt-4 text-xs text-slate-500 flex items-center justify-between">
+            <span>Access Allowlist</span>
+            <button onclick="switchTab('contacts')" class="text-blue-600 font-semibold hover:underline">Review</button>
+          </div>
+        </div>
+
+        <div class="card p-5">
+          <div class="text-xs font-bold text-slate-500 uppercase tracking-wider">Active AI Model</div>
+          <div class="mt-3 truncate font-bold text-sm text-slate-900" id="cardPrimaryModelName">openai/gpt-oss-120b</div>
+          <div class="mt-4 text-xs text-slate-500 flex items-center justify-between">
+            <span id="cardModelHealthStatus" class="flex items-center gap-1.5 text-emerald-700 font-semibold">
+              <span class="w-2 h-2 rounded-full bg-emerald-500"></span>Healthy
+            </span>
+            <button onclick="switchTab('ai')" class="text-blue-600 font-semibold hover:underline">Configure</button>
+          </div>
+        </div>
+
+        <div class="card p-5">
+          <div class="text-xs font-bold text-slate-500 uppercase tracking-wider">Active Threads</div>
+          <div class="mt-3 flex items-baseline justify-between">
+            <span id="cardConversationsCount" class="text-2xl font-extrabold tracking-tight text-slate-900">0</span>
+            <span class="text-xs font-mono text-slate-500" id="cardEncryptedStoreSize">Encrypted</span>
+          </div>
+          <div class="mt-4 text-xs text-slate-500 flex items-center justify-between">
+            <span>Storage: AES-256</span>
+            <button onclick="switchTab('conversations')" class="text-blue-600 font-semibold hover:underline">Browse</button>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Controls & Live Feed -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        
+        <!-- Quick Controls -->
+        <div class="card p-6 space-y-5">
+          <h2 class="text-base font-bold tracking-tight text-slate-900">Quick Controls</h2>
+          
+          <div class="space-y-4 divide-y divide-slate-100 text-sm">
+            
+            <div class="pt-3 first:pt-0 flex items-center justify-between gap-4">
+              <div>
+                <div class="font-semibold text-slate-900">WhatsApp Connection</div>
+                <div class="text-xs text-slate-500 mt-0.5">Start or pause WhatsApp listener</div>
+              </div>
+              <div class="flex items-center gap-2 flex-shrink-0">
+                <button id="quickConnectBtn" onclick="connectWhatsApp()" class="btn btn-primary btn-sm">Connect</button>
+                <button id="quickDisconnectBtn" onclick="disconnectWhatsApp()" class="btn btn-secondary btn-sm hidden">Disconnect</button>
+              </div>
+            </div>
+
+            <div class="pt-4 flex items-center justify-between gap-4">
+              <div>
+                <div class="font-semibold text-slate-900">Dry Run Mode</div>
+                <div class="text-xs text-slate-500 mt-0.5">Generate replies without sending WhatsApp messages</div>
+              </div>
+              <input type="checkbox" id="overviewDryRunCheck" onchange="toggleDryRun()" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 h-4 w-4">
+            </div>
+
+            <div class="pt-4 flex items-center justify-between gap-4">
+              <div>
+                <div class="font-semibold text-slate-900">AI Auto-Reply</div>
+                <div class="text-xs text-slate-500 mt-0.5">Automatically reply to eligible messages</div>
+              </div>
+              <input type="checkbox" id="overviewAiEnabledCheck" onchange="toggleAiEnabled()" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 h-4 w-4" checked>
+            </div>
+
+            <div class="pt-4 flex items-center justify-between gap-4">
+              <div>
+                <div class="font-semibold text-slate-900">Group Messages</div>
+                <div class="text-xs text-slate-500 mt-0.5">Process messages in group conversations</div>
+              </div>
+              <input type="checkbox" id="overviewAllowGroupsCheck" onchange="toggleAllowGroups()" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 h-4 w-4">
+            </div>
+
+          </div>
+
+          <!-- Pending Alert Callout -->
+          <div id="overviewPendingAlert" class="hidden pt-3 border-t border-amber-200 text-xs text-amber-900 flex items-center justify-between font-medium">
+            <div>
+              <strong id="overviewPendingCountText" class="font-bold">1 contact</strong> waiting for approval.
+            </div>
+            <button onclick="switchTab('contacts')" class="btn btn-sm bg-amber-600 text-white hover:bg-amber-700">Review</button>
+          </div>
+
+        </div>
+
+        <!-- Live Activity Stream -->
+        <div class="card p-6 lg:col-span-2 flex flex-col min-h-[380px]">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <span class="pulse-dot"></span>
+              <h2 class="text-base font-bold tracking-tight text-slate-900">Live Activity Feed</h2>
+            </div>
+            <button onclick="clearTelemetryFeed()" class="text-xs font-semibold text-slate-500 hover:text-slate-800">Clear</button>
+          </div>
+
+          <div id="overviewTelemetryFeed" class="telemetry-terminal flex-1">
+            <div class="text-slate-500">// Connected to Valtry live stream. Listening for events...</div>
+          </div>
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- TAB 2: WHATSAPP LIFECYCLE & PAIRING -->
+    <section id="tab-whatsapp" class="tab-pane hidden space-y-6">
+      
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight text-slate-900">WhatsApp Connection</h2>
+          <p class="text-sm text-slate-500 mt-0.5">Link your WhatsApp account to enable AI assistant replies.</p>
+        </div>
+        <button onclick="fetchWhatsAppStatus()" class="btn btn-secondary btn-sm self-start sm:self-auto">Refresh Status</button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        
+        <!-- Left Column: Status Details -->
+        <div class="space-y-5">
+          
+          <div class="card p-6 space-y-4">
+            <h3 class="text-base font-bold tracking-tight text-slate-900">Connection Details</h3>
+            
+            <div class="flex items-center justify-between py-2 border-b border-slate-100">
+              <span class="text-xs text-slate-500">Connection Status</span>
+              <span id="waDetailStatusBadge" class="badge badge-disconnected">DISCONNECTED</span>
+            </div>
+
+            <div class="flex items-center justify-between py-2 border-b border-slate-100">
+              <span class="text-xs text-slate-500">Connected Since</span>
+              <span id="waDetailConnectedAt" class="text-xs font-mono text-slate-700">Not connected yet</span>
+            </div>
+
+            <div class="flex items-center justify-between py-2 border-b border-slate-100">
+              <span class="text-xs text-slate-500">WhatsApp Number</span>
+              <span id="waDetailPhone" class="text-xs font-mono font-semibold text-slate-800">No number linked</span>
+            </div>
+
+            <div class="flex items-center justify-between py-2 border-b border-slate-100">
+              <span class="text-xs text-slate-500">Session Name</span>
+              <span id="waDetailName" class="text-xs font-semibold text-slate-800">Awaiting pairing</span>
+            </div>
+
+            <div class="flex items-center justify-between py-2">
+              <span class="text-xs text-slate-500">WhatsApp ID</span>
+              <span id="waDetailJid" class="text-xs font-mono text-slate-400 max-w-[180px] truncate">No active session</span>
+            </div>
+
+            <div class="pt-4 flex flex-col gap-2.5">
+              <button id="waConnectBtn" onclick="connectWhatsApp()" class="btn btn-primary w-full">Connect WhatsApp</button>
+              <button id="waDisconnectBtn" onclick="disconnectWhatsApp()" class="btn btn-secondary w-full">Disconnect</button>
+              <button id="waLogoutBtn" onclick="confirmLogoutWhatsApp()" class="btn btn-danger w-full text-xs">Unlink Account</button>
+            </div>
+          </div>
+
+          <div class="p-4 rounded-xl border border-blue-100 bg-blue-50/50 text-xs text-slate-600 space-y-1.5">
+            <div class="font-bold text-blue-900">💡 Development Tip</div>
+            <p class="leading-relaxed">
+              Enable <strong>Dry Run</strong> mode in the header to safely test and inspect AI answers without sending real messages back to WhatsApp.
+            </p>
+          </div>
+
+        </div>
+
+        <!-- Right Column: Interactive QR Code Pairing Canvas -->
+        <div class="card p-8 lg:col-span-2 flex flex-col items-center justify-center min-h-[440px] text-center">
+          
+          <div id="qrActiveContainer" class="space-y-4 max-w-sm w-full">
+            <h3 class="text-lg font-bold tracking-tight text-slate-900">Pair with WhatsApp</h3>
+            <p class="text-xs text-slate-500 leading-relaxed">
+              Open WhatsApp on your phone &gt; Settings &gt; Linked Devices &gt; Link a Device, and scan this QR code:
+            </p>
+
+            <div class="inline-block p-4 bg-white rounded-2xl shadow-md border border-slate-200 mx-auto">
+              <img id="qrImage" alt="WhatsApp Pairing QR Code" class="w-64 h-64 block mx-auto object-contain hidden" />
+              <canvas id="qrCanvas" class="w-64 h-64 block mx-auto hidden"></canvas>
+              <div id="qrSpinner" class="w-64 h-64 flex flex-col items-center justify-center gap-3 text-slate-500">
+                <svg class="animate-spin h-8 w-8 text-blue-600" fill="none" viewBox="0 0 24 24">
+                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                </svg>
+                <span class="text-xs font-medium text-slate-600">Generating secure pairing QR...</span>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-center gap-2 text-xs font-semibold text-slate-600">
+              <span id="qrStatusDot" class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+              <span id="qrExpiresText">Waiting for QR scan...</span>
+            </div>
+
+            <div class="pt-1">
+              <button onclick="connectWhatsApp()" class="text-xs text-blue-600 hover:text-blue-700 font-medium underline cursor-pointer">
+                Refresh QR Code
+              </button>
+            </div>
+          </div>
+
+          <div id="qrConnectedPlaceholder" class="hidden space-y-4 py-12">
+            <div class="w-16 h-16 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+              <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            </div>
+            <h3 class="text-lg font-bold tracking-tight text-slate-900">WhatsApp Connected</h3>
+            <p class="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+              Valtry AI is active and responding to approved contacts.
+            </p>
+          </div>
+
+          <div id="qrIdlePlaceholder" class="space-y-4 py-12">
+            <div class="w-16 h-16 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+              <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"/></svg>
+            </div>
+            <h3 class="text-lg font-bold tracking-tight text-slate-900">WhatsApp Offline</h3>
+            <p class="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+              Click Connect to start the session and generate a pairing QR code.
+            </p>
+            <button onclick="connectWhatsApp()" class="btn btn-primary btn-sm">Connect Now</button>
+          </div>
+
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- TAB 3: CONTACTS & ACCESS CONTROL -->
+    <section id="tab-contacts" class="tab-pane hidden space-y-6">
+      
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight text-slate-900">Approved Contacts</h2>
+          <p class="text-sm text-slate-500 mt-0.5">Control who can chat with Valtry AI. Unknown numbers require approval.</p>
+        </div>
+        <button onclick="showManualAddContactModal()" class="btn btn-primary btn-sm flex items-center gap-1.5 self-start sm:self-auto">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          <span>Approve Number</span>
+        </button>
+      </div>
+
+      <!-- Pending Approval Queue -->
+      <div id="pendingTriageSection" class="hidden p-5 rounded-xl border border-amber-300 bg-amber-50/60 space-y-3">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+            <h3 class="text-base font-bold text-amber-950">Pending Approval Queue</h3>
+          </div>
+          <span id="pendingTriageCountBadge" class="badge badge-pending">1 PENDING</span>
+        </div>
+        
+        <p class="text-xs text-amber-900 font-medium">These senders messaged Valtry AI and will not receive replies until approved.</p>
+
+        <div id="pendingTriageList" class="space-y-2 pt-1">
+          <!-- Dynamically populated pending contact rows -->
+        </div>
+      </div>
+
+      <!-- Contacts Table Container -->
+      <div class="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
+        
+        <!-- Filter Bar -->
+        <div class="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/60">
+          
+          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
+            <button onclick="filterContacts('ALL')" class="contact-filter-tab px-3 py-1.5 rounded-lg font-semibold bg-blue-50 text-blue-700" data-status="ALL">All Contacts</button>
+            <button onclick="filterContacts('APPROVED')" class="contact-filter-tab px-3 py-1.5 rounded-lg font-semibold text-slate-600 hover:bg-slate-100" data-status="APPROVED">Approved</button>
+            <button onclick="filterContacts('PENDING')" class="contact-filter-tab px-3 py-1.5 rounded-lg font-semibold text-slate-600 hover:bg-slate-100" data-status="PENDING">Pending</button>
+            <button onclick="filterContacts('REJECTED')" class="contact-filter-tab px-3 py-1.5 rounded-lg font-semibold text-slate-600 hover:bg-slate-100" data-status="REJECTED">Rejected</button>
+            <button onclick="filterContacts('REVOKED')" class="contact-filter-tab px-3 py-1.5 rounded-lg font-semibold text-slate-600 hover:bg-slate-100" data-status="REVOKED">Revoked</button>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <input type="text" id="contactSearchInput" oninput="searchContacts(this.value)" placeholder="Search name or phone..." class="input text-xs w-full sm:w-64">
+          </div>
+
+        </div>
+
+        <!-- Table -->
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase font-bold tracking-wider">
+              <tr>
+                <th class="px-5 py-3.5">Contact</th>
+                <th class="px-5 py-3.5">Phone Number</th>
+                <th class="px-5 py-3.5">Status</th>
+                <th class="px-5 py-3.5">Privacy Ref</th>
+                <th class="px-5 py-3.5">Last Seen</th>
+                <th class="px-5 py-3.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="contactsTableBody" class="divide-y divide-slate-100">
+              <tr>
+                <td colspan="6" class="px-5 py-8 text-center text-slate-500">Loading contacts...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- TAB 4: AI PROVIDER & MODEL ROUTER -->
+    <section id="tab-ai" class="tab-pane hidden space-y-6">
+      
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight text-slate-900">AI Models & Routing</h2>
+          <p class="text-sm text-slate-500 mt-0.5">Configure text models, automatic failovers, and image recognition.</p>
+        </div>
+        <button onclick="testGroqProvider()" id="testProviderBtn" class="btn btn-secondary btn-sm self-start sm:self-auto">Check API Key</button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        
+        <!-- Left: Routing Configuration Form -->
+        <div class="card p-6 space-y-5">
+          <h3 class="text-base font-bold tracking-tight text-slate-900">Model Preferences</h3>
+          
+          <div class="space-y-1.5">
+            <label class="text-xs font-semibold text-slate-700">Primary Text Model</label>
+            <select id="selectPrimaryModel" class="input text-xs font-mono"></select>
+            <p class="text-[11px] text-slate-500">The first-choice model used for user queries.</p>
+          </div>
+
+          <div class="space-y-1.5">
+            <label class="text-xs font-semibold text-slate-700">Fallback Text Models</label>
+            <div id="fallbackModelsList" class="space-y-1.5"></div>
+            <button onclick="addFallbackModelPrompt()" class="text-xs font-semibold text-blue-600 hover:underline">+ Add fallback candidate</button>
+          </div>
+
+          <div class="space-y-2 pt-3 border-t border-slate-100">
+            <label class="text-xs font-semibold text-slate-700">Vision Model (Image Understanding)</label>
+            <select id="selectVisionModel" class="input text-xs font-mono"></select>
+            <div class="flex items-center justify-between pt-1">
+              <span class="text-xs text-slate-600 font-medium">Enable Image Recognition</span>
+              <input type="checkbox" id="aiVisionEnabledCheck" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 h-4 w-4" checked>
+            </div>
+          </div>
+
+          <div class="pt-2">
+            <button onclick="saveModelRoutingConfig()" id="saveRoutingBtn" class="btn btn-primary w-full text-xs">Save Model Settings</button>
+          </div>
+        </div>
+
+        <!-- Center & Right: Live Health Matrix & Playground -->
+        <div class="lg:col-span-2 space-y-6">
+          
+          <!-- Health Matrix -->
+          <div class="card p-6 space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-bold tracking-tight text-slate-900">Model Health & Availability</h3>
+              <button onclick="fetchModelHealth()" class="text-xs font-semibold text-blue-600 hover:underline">Refresh</button>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase font-bold tracking-wider">
+                  <tr>
+                    <th class="px-4 py-3">Model</th>
+                    <th class="px-4 py-3">Role</th>
+                    <th class="px-4 py-3">Status</th>
+                    <th class="px-4 py-3">Failures</th>
+                    <th class="px-4 py-3">Cooldown</th>
+                  </tr>
+                </thead>
+                <tbody id="modelHealthTableBody" class="divide-y divide-slate-100 font-mono">
+                  <tr>
+                    <td colspan="5" class="px-4 py-4 text-center text-slate-500">Checking health status...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Sandbox Playground -->
+          <div class="card p-6 space-y-4">
+            <div>
+              <h3 class="text-base font-bold tracking-tight text-slate-900">Model Playground</h3>
+              <p class="text-xs text-slate-500 mt-0.5">Send a test prompt directly to your model to verify output quality.</p>
+            </div>
+            
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input type="text" id="sandboxPromptInput" placeholder="Enter a prompt e.g. 'Hello Valtry! Can you help me plan my day?'" class="input text-xs flex-1">
+              <button onclick="runSandboxTest()" id="sandboxSubmitBtn" class="btn btn-primary btn-sm sm:w-28 flex-shrink-0">Generate</button>
+            </div>
+
+            <div id="sandboxResponseBox" class="hidden p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono whitespace-pre-wrap max-h-56 overflow-y-auto leading-relaxed text-slate-800"></div>
+          </div>
+
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- TAB 5: CONVERSATION HISTORY -->
+    <section id="tab-conversations" class="tab-pane hidden space-y-6">
+      
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight text-slate-900">Conversation History</h2>
+          <p class="text-sm text-slate-500 mt-0.5">Inspect past turns and manage encrypted context memory.</p>
+        </div>
+        <button onclick="fetchConversationsList()" class="btn btn-secondary btn-sm self-start sm:self-auto">Refresh</button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 h-[620px]">
+        
+        <!-- Left: Thread List -->
+        <div class="border border-slate-200 rounded-xl bg-white flex flex-col h-full overflow-hidden shadow-xs">
+          <div class="p-3.5 border-b border-slate-200 bg-slate-50/50">
+            <input type="text" id="conversationSearchInput" oninput="searchConversations(this.value)" placeholder="Search conversations..." class="input text-xs">
+          </div>
+          <div id="conversationThreadList" class="flex-1 overflow-y-auto divide-y divide-slate-100 text-xs">
+            <div class="p-6 text-center text-slate-500">Loading conversation threads...</div>
+          </div>
+        </div>
+
+        <!-- Right: Messages Inspector -->
+        <div class="border border-slate-200 rounded-xl bg-white lg:col-span-2 flex flex-col h-full overflow-hidden shadow-xs">
+          
+          <!-- Header -->
+          <div class="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
+            <div>
+              <div class="font-bold text-xs text-slate-900" id="inspectorThreadTitle">Select a conversation thread</div>
+              <div class="text-[11px] text-slate-500 font-mono truncate" id="inspectorThreadId">-</div>
+            </div>
+            <div id="inspectorActions" class="hidden flex items-center gap-2">
+              <button onclick="confirmResetConversation()" class="btn btn-secondary btn-sm text-amber-700">Clear Context</button>
+              <button onclick="confirmDeleteConversation()" class="btn btn-danger btn-sm">Delete</button>
+            </div>
+          </div>
+
+          <!-- Messages Body -->
+          <div id="inspectorMessagesArea" class="flex-1 p-5 overflow-y-auto space-y-4 bg-slate-50/40">
+            <div class="text-center text-slate-500 text-xs py-20 font-medium">Select a conversation thread on the left to inspect its messages.</div>
+          </div>
+
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- TAB 6: TELEMETRY & AUDIT LOGS -->
+    <section id="tab-telemetry" class="tab-pane hidden space-y-6">
+      
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight text-slate-900">Telemetry & Audit Trail</h2>
+          <p class="text-sm text-slate-500 mt-0.5">Review administrative events and monitor runtime resources.</p>
+        </div>
+        <button onclick="fetchAuditLogs()" class="btn btn-secondary btn-sm self-start sm:self-auto">Refresh Logs</button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        
+        <!-- Audit Logs Table -->
+        <div class="card p-6 space-y-4">
+          <h3 class="text-base font-bold tracking-tight text-slate-900">Admin Audit Trail</h3>
+          
+          <div class="overflow-x-auto max-h-[460px]">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase font-bold tracking-wider">
+                <tr>
+                  <th class="px-4 py-3">Time</th>
+                  <th class="px-4 py-3">Actor</th>
+                  <th class="px-4 py-3">Action</th>
+                  <th class="px-4 py-3">IP Address</th>
+                </tr>
+              </thead>
+              <tbody id="auditLogsTableBody" class="divide-y divide-slate-100 font-mono text-[11px]">
+                <tr>
+                  <td colspan="4" class="px-4 py-4 text-center text-slate-500">Loading audit events...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- System Resources & Diagnostics -->
+        <div class="card p-6 space-y-4">
+          <h3 class="text-base font-bold tracking-tight text-slate-900">System Information</h3>
+          
+          <div class="space-y-3 text-xs divide-y divide-slate-100">
+            <div class="pt-2 first:pt-0 flex items-center justify-between">
+              <span class="text-slate-500">Service Version</span>
+              <span id="sysInfoVersion" class="font-mono font-bold text-slate-800">-</span>
+            </div>
+            <div class="pt-2 flex items-center justify-between">
+              <span class="text-slate-500">Node.js Engine</span>
+              <span id="sysInfoNode" class="font-mono font-bold text-slate-800">-</span>
+            </div>
+            <div class="pt-2 flex items-center justify-between">
+              <span class="text-slate-500">Uptime</span>
+              <span id="sysInfoUptime" class="font-mono font-bold text-slate-800">-</span>
+            </div>
+            <div class="pt-2 flex items-center justify-between">
+              <span class="text-slate-500">Memory (Heap Used)</span>
+              <span id="sysInfoMemory" class="font-mono font-bold text-slate-800">-</span>
+            </div>
+            <div class="pt-2 flex items-center justify-between">
+              <span class="text-slate-500">Database Engine</span>
+              <span class="font-mono font-bold text-emerald-700">SQLite (WAL Mode)</span>
+            </div>
+            <div class="pt-2 flex items-center justify-between">
+              <span class="text-slate-500">Security Encryption</span>
+              <span class="font-mono font-bold text-slate-800">AES-256-GCM + HMAC</span>
+            </div>
+          </div>
+
+          <div class="pt-4 border-t border-slate-100 space-y-2">
+            <h4 class="text-xs font-bold text-slate-700">Live Console Feed</h4>
+            <div id="telemetryFullTerminal" class="telemetry-terminal h-44"></div>
+          </div>
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- TAB 7: SETTINGS & CONFIGURATION -->
+    <section id="tab-settings" class="tab-pane hidden space-y-6">
+      
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight text-slate-900">System Settings</h2>
+          <p class="text-sm text-slate-500 mt-0.5">Customize AI parameters and formatting rules in real time.</p>
+        </div>
+        <button onclick="resetRuntimeConfig()" class="btn btn-secondary btn-sm text-rose-600 self-start sm:self-auto">Reset Defaults</button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        
+        <!-- AI Inference Settings -->
+        <div class="card p-6 space-y-5">
+          <h3 class="text-base font-bold tracking-tight text-slate-900">AI Creativity & Response</h3>
+          
+          <div class="space-y-4 text-xs">
+            <div class="space-y-1.5">
+              <label class="font-semibold text-slate-700">Temperature</label>
+              <input type="number" id="cfgAiTemperature" step="0.1" min="0" max="2" class="input">
+              <p class="text-[11px] text-slate-500">Higher values produce more creative output; lower values are more deterministic.</p>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="font-semibold text-slate-700">Max Completion Tokens</label>
+              <input type="number" id="cfgAiMaxTokens" step="64" min="64" max="4096" class="input">
+              <p class="text-[11px] text-slate-500">Maximum response length generated per turn.</p>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="font-semibold text-slate-700">Max Image Upload Size (Bytes)</label>
+              <input type="number" id="cfgAiMaxImageBytes" step="1048576" min="1048576" max="20971520" class="input">
+              <p class="text-[11px] text-slate-500">Maximum allowed image size for WhatsApp vision input.</p>
+            </div>
+          </div>
+
+          <button onclick="saveAiSettings()" id="saveAiBtn" class="btn btn-primary btn-sm w-full">Save AI Settings</button>
+        </div>
+
+        <!-- WhatsApp Formatting Rules -->
+        <div class="card p-6 space-y-5">
+          <h3 class="text-base font-bold tracking-tight text-slate-900">Message Formatting</h3>
+          
+          <div class="space-y-4 text-xs">
+            <div class="space-y-1.5">
+              <label class="font-semibold text-slate-700">Greeting Prefix (Optional)</label>
+              <input type="text" id="cfgGreetingPrefix" placeholder="e.g. 👋 " class="input">
+              <p class="text-[11px] text-slate-500">Prepend a friendly emoji or prefix to AI messages.</p>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="font-semibold text-slate-700">Disclaimer Suffix (Optional)</label>
+              <input type="text" id="cfgDisclaimerSuffix" placeholder="e.g. — Valtry Assistant" class="input">
+              <p class="text-[11px] text-slate-500">Attach a subtle brand signature at the end of responses.</p>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="font-semibold text-slate-700">Auto-Reconnect Interval (ms)</label>
+              <input type="number" id="cfgReconnectInterval" step="500" min="1000" max="60000" class="input">
+              <p class="text-[11px] text-slate-500">Wait time before attempting to re-establish WhatsApp socket.</p>
+            </div>
+          </div>
+
+          <button onclick="saveWhatsAppSettings()" id="saveWaBtn" class="btn btn-primary btn-sm w-full">Save Message Settings</button>
+        </div>
+
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- MODALS -->
+
+  <!-- Modal 1: First-Time Setup Wizard -->
+  <div id="setupModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="modal-dialog max-w-md w-full space-y-4">
+      <h3 class="text-lg font-bold tracking-tight text-slate-900">Setup Valtry Administrator</h3>
+      <p class="text-xs text-slate-500 leading-relaxed">Create primary administrator credentials. Enter the setup secret generated by the backend.</p>
+
+      <form onsubmit="handleInitialSetup(event)" class="space-y-3.5 text-xs">
+        <div>
+          <label class="font-semibold text-slate-700">Admin Username</label>
+          <input type="text" id="setupUsername" required minlength="3" class="input mt-1" value="admin">
+        </div>
+        <div>
+          <label class="font-semibold text-slate-700">Password</label>
+          <input type="password" id="setupPassword" required minlength="8" class="input mt-1" placeholder="Minimum 8 characters">
+        </div>
+        <div>
+          <label class="font-semibold text-slate-700">Setup Secret</label>
+          <input type="text" id="setupSecret" required class="input font-mono mt-1" placeholder="From data/admin-setup-secret.txt">
+        </div>
+
+        <div id="setupErrorMsg" class="hidden p-2.5 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold"></div>
+
+        <div class="pt-2">
+          <button type="submit" id="setupSubmitBtn" class="btn btn-primary w-full">Initialize Administrator</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 2: Administrator Sign In -->
+  <div id="loginModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="modal-dialog max-w-md w-full space-y-4">
+      <h3 class="text-lg font-bold tracking-tight text-slate-900">Administrator Sign In</h3>
+      <p class="text-xs text-slate-500 leading-relaxed">Enter your administrator credentials to access the console.</p>
+
+      <form onsubmit="handleLogin(event)" class="space-y-3.5 text-xs">
+        <div>
+          <label class="font-semibold text-slate-700">Username</label>
+          <input type="text" id="loginUsername" required class="input mt-1" value="admin">
+        </div>
+        <div>
+          <label class="font-semibold text-slate-700">Password</label>
+          <input type="password" id="loginPassword" required class="input mt-1">
+        </div>
+
+        <div id="loginErrorMsg" class="hidden p-2.5 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold"></div>
+
+        <div class="pt-2">
+          <button type="submit" id="loginSubmitBtn" class="btn btn-primary w-full">Sign In</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 3: Manual Add Contact -->
+  <div id="manualAddContactModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="modal-dialog max-w-md w-full space-y-4">
+      <h3 class="text-lg font-bold tracking-tight text-slate-900">Approve Contact Number</h3>
+      <p class="text-xs text-slate-500 leading-relaxed">Pre-approve a phone number so they can chat with Valtry AI immediately.</p>
+
+      <form onsubmit="handleManualAddContact(event)" class="space-y-3.5 text-xs">
+        <div>
+          <label class="font-semibold text-slate-700">Phone Number or WhatsApp JID</label>
+          <input type="text" id="manualContactIdentifier" required placeholder="+1234567890 or 1234567890@s.whatsapp.net" class="input font-mono mt-1">
+        </div>
+        <div>
+          <label class="font-semibold text-slate-700">Contact Name (Optional)</label>
+          <input type="text" id="manualContactPushName" placeholder="e.g. Alice" class="input mt-1">
+        </div>
+
+        <div class="pt-3 flex justify-end gap-2">
+          <button type="button" onclick="closeModal('manualAddContactModal')" class="btn btn-secondary btn-sm">Cancel</button>
+          <button type="submit" id="addContactSubmitBtn" class="btn btn-primary btn-sm">Approve & Whitelist</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 4: Change Password -->
+  <div id="changePasswordModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="modal-dialog max-w-md w-full space-y-4">
+      <h3 class="text-lg font-bold tracking-tight text-slate-900">Change Password</h3>
+
+      <form onsubmit="handleChangePassword(event)" class="space-y-3.5 text-xs">
+        <div>
+          <label class="font-semibold text-slate-700">Current Password</label>
+          <input type="password" id="currentPasswordInput" required class="input mt-1">
+        </div>
+        <div>
+          <label class="font-semibold text-slate-700">New Password</label>
+          <input type="password" id="newPasswordInput" required minlength="8" class="input mt-1" placeholder="Minimum 8 characters">
+        </div>
+
+        <div class="pt-3 flex justify-end gap-2">
+          <button type="button" onclick="closeModal('changePasswordModal')" class="btn btn-secondary btn-sm">Cancel</button>
+          <button type="submit" id="changePasswordSubmitBtn" class="btn btn-primary btn-sm">Update Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+{
+  "name": "valtry-whatsapp-ai",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Local Groq-powered WhatsApp assistant prototype",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "build:ui": "vite build",
+    "dev:ui": "vite",
+    "dev": "node --watch src/index.js",
+    "test:ai": "node scripts/test-ai.js",
+    "test:memory": "node scripts/test-memory.js",
+    "models": "node scripts/list-models.js",
+    "test": "npm run check",
+    "check": "node --check src/index.js && node --check src/security/crypto-store.js && node --check src/config.js && node --check src/ai-client.js && node --check src/conversation-service.js && node --check src/memory-store.js && node --check src/whatsapp.js && node --check src/response-formatter.js && node --check src/image-utils.js && node --check src/model-registry.js && node --check src/model-router.js && node --check src/model-health.js && node --check src/message-filter.js && node --check scripts/test-message-filter.js && node --check scripts/test-model-router.js && node --check scripts/test-ai.js && node --check scripts/test-memory.js && node --check scripts/init-security-keys.js && node --check scripts/hash-allowed-chat-ids.js && node --check scripts/test-security.js && node --check scripts/list-models.js && node --check scripts/test-response-formatter.js && node --check scripts/test-vision-payload.js && node --check scripts/test-image-utils.js && node --check scripts/test-memory-safety.js && node scripts/test-security.js && node scripts/test-memory.js && node scripts/test-response-formatter.js && node scripts/test-vision-payload.js && node scripts/test-image-utils.js && node scripts/test-memory-safety.js && node scripts/test-message-filter.js && node scripts/test-model-router.js && node scripts/test-auth-api.js && node scripts/test-contacts-api.js && node scripts/test-runtime-config.js && node scripts/test-whatsapp-lifecycle.js && node scripts/test-conversations-dashboard.js && node scripts/test-security-protections.js && node scripts/test-socket-integration.js && node scripts/test-rest-endpoints.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "lucide-react": "^1.73.0",
+    "pino": "^10.4.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
+    "swagger-ui-express": "^5.0.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.3.8"
+  }
+}

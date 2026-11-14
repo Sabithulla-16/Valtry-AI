@@ -1,0 +1,73 @@
+# Node dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Environment variables & local secrets (NEVER commit to GitHub)
+.env
+.env.*
+!.env.example
+*.env
+*.env.local
+
+# WhatsApp session state & auth keys (CRITICAL - protects personal WA accounts)
+auth_info_baileys/
+baileys_auth_info/
+.wwebjs_auth/
+.wwebjs_cache/
+
+# Local data & database files (contains admin credentials, chat memories, and tokens)
+data/
+!data/.gitkeep
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.enc
+
+# One-time secrets, encryption keys, and private certificates
+*-setup-secret.txt
+admin-setup-secret.txt
+security-keys.json
+master.keys
+master.key
+keys/
+*.key
+*.pem
+*.cert
+*.crt
+
+# AI Agent IDE & Assistant Cache Directories
+.agent/
+.agents/
+.claude/
+.codex/
+.gemini/
+.impeccable/
+.opencode/
+
+# System & IDE artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+archive/
+
+# Logs, test coverage, and temporary files
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+coverage/
+*.tmp
+temp/
+conversations-decrypted.json
+conversations.enc
+model-health.json
+
+# Frontend build cache
+frontend/dist/
+.vite/

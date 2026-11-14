@@ -1,0 +1,428 @@
+@import "tailwindcss";
+
+:root {
+  /* Material Design 3 + Soft Depth - Light Mode */
+  --md-sys-color-surface: #f8fafc;
+  --md-sys-color-surface-dim: #edf2f7;
+  --md-sys-color-surface-container: #ffffff;
+  --md-sys-color-surface-container-high: #f1f5f9;
+  --md-sys-color-surface-container-highest: #e2e8f0;
+  
+  --bg-canvas: #f1f5f9;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #f8fafc;
+  --bg-subtle: #f1f5f9;
+  --bg-inset: #e2e8f0;
+  
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --border-focus: #4f46e5;
+  
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-tertiary: #94a3b8;
+  
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-subtle: #eef2ff;
+  --accent-ring: rgba(79, 70, 229, 0.25);
+  
+  --emerald: #059669;
+  --emerald-subtle: #ecfdf5;
+  --emerald-border: #a7f3d0;
+  
+  --amber: #d97706;
+  --amber-subtle: #fffbeb;
+  --amber-border: #fde68a;
+  
+  --rose: #dc2626;
+  --rose-subtle: #fef2f2;
+  --rose-border: #fecaca;
+
+  /* Material 3 Elevation & Depth Shadows - Light */
+  --md-elevation-1: 0 1px 3px 0 rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.04);
+  --md-elevation-2: 0 4px 6px -1px rgba(0, 0, 0, 0.07), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
+  --md-elevation-3: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.04);
+  --clay-shadow-card: 0 2px 8px -1px rgba(15, 23, 42, 0.06), 0 1px 3px 0 rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --clay-shadow-button: 0 2px 4px 0 rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  --clay-shadow-accent-btn: 0 4px 12px 0 rgba(79, 70, 229, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  --clay-shadow-inset: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+}
+
+html.dark {
+  /* Material Design 3 + Soft Depth - Dark Mode */
+  --md-sys-color-surface: #0b0f19;
+  --md-sys-color-surface-dim: #070a12;
+  --md-sys-color-surface-container: #131929;
+  --md-sys-color-surface-container-high: #1a233a;
+  --md-sys-color-surface-container-highest: #222d48;
+  
+  --bg-canvas: #090d16;
+  --bg-surface: #131929;
+  --bg-surface-elevated: #1a233a;
+  --bg-subtle: #172036;
+  --bg-inset: #0d1322;
+  
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-focus: #818cf8;
+  
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-tertiary: #64748b;
+  
+  --accent: #6366f1;
+  --accent-hover: #4f46e5;
+  --accent-subtle: rgba(99, 102, 241, 0.15);
+  --accent-ring: rgba(99, 102, 241, 0.35);
+  
+  --emerald: #34d399;
+  --emerald-subtle: rgba(16, 185, 129, 0.14);
+  --emerald-border: rgba(16, 185, 129, 0.3);
+  
+  --amber: #fbbf24;
+  --amber-subtle: rgba(245, 158, 11, 0.14);
+  --amber-border: rgba(245, 158, 11, 0.3);
+  
+  --rose: #f87171;
+  --rose-subtle: rgba(239, 68, 68, 0.14);
+  --rose-border: rgba(239, 68, 68, 0.3);
+
+  /* Material 3 Elevation & Depth Shadows - Dark */
+  --md-elevation-1: 0 1px 3px 0 rgba(0, 0, 0, 0.5), 0 1px 2px -1px rgba(0, 0, 0, 0.4);
+  --md-elevation-2: 0 4px 8px -1px rgba(0, 0, 0, 0.6), 0 2px 4px -2px rgba(0, 0, 0, 0.5);
+  --md-elevation-3: 0 12px 20px -3px rgba(0, 0, 0, 0.7), 0 4px 6px -4px rgba(0, 0, 0, 0.6);
+  --clay-shadow-card: 0 4px 14px 0 rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --clay-shadow-button: 0 2px 6px 0 rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --clay-shadow-accent-btn: 0 4px 14px 0 rgba(99, 102, 241, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  --clay-shadow-inset: inset 0 2px 5px 0 rgba(0, 0, 0, 0.5);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+code, pre, .font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Hide scrollbars for clean swipeable navigation */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+}
+
+/* ======================================================== */
+/* Material Design 3 + Depth Card System                    */
+/* ======================================================== */
+
+.clay-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  box-shadow: var(--clay-shadow-card);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.clay-card-elevated {
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 24px;
+  box-shadow: var(--md-elevation-3);
+}
+
+/* ======================================================== */
+/* Standardized Buttons (Material 3 Pill Affordances)       */
+/* ======================================================== */
+
+.clay-btn-base {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  border-radius: 9999px; /* M3 Pill shape */
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  outline: none;
+  transition: transform 0.12s ease, box-shadow 0.15s ease, background-color 0.15s ease, filter 0.15s ease;
+}
+
+.clay-btn-base:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.clay-btn-base:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: none !important;
+}
+
+/* Prevent stuck active border glow and boxes on mouse clicks */
+*, *::before, *::after {
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+button:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.clay-btn-base:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: var(--clay-shadow-button) !important;
+}
+
+.clay-btn-base:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px !important;
+}
+
+/* Sizing scales */
+.btn-size-sm {
+  height: 2.25rem; /* 36px */
+  padding: 0 0.875rem;
+  font-size: 0.75rem;
+}
+
+.btn-size-md {
+  height: 2.625rem; /* 42px */
+  padding: 0 1.25rem;
+  font-size: 0.875rem;
+}
+
+.btn-size-lg {
+  height: 3rem; /* 48px */
+  padding: 0 1.5rem;
+  font-size: 0.9375rem;
+}
+
+/* Primary Button */
+.clay-btn-primary {
+  background-color: var(--accent);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: var(--clay-shadow-accent-btn);
+}
+
+.clay-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  filter: brightness(1.05);
+}
+
+/* Secondary Button */
+.clay-btn-secondary {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--clay-shadow-button);
+}
+
+.clay-btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-surface-elevated);
+  border-color: var(--border-strong);
+}
+
+/* Danger Button */
+.clay-btn-danger {
+  background-color: var(--rose-subtle);
+  color: var(--rose);
+  border: 1px solid var(--rose-border);
+  box-shadow: var(--clay-shadow-button);
+}
+
+.clay-btn-danger:hover:not(:disabled) {
+  background-color: var(--rose);
+  color: #ffffff;
+}
+
+/* ======================================================== */
+/* Form Inputs & Custom Dropdowns                           */
+/* ======================================================== */
+
+/* Disable native browser password reveal eye and clear button (Edge / IE / Safari) */
+input::-ms-reveal,
+input::-ms-clear {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+input[type="password"]::-webkit-credentials-auto-fill-button,
+input[type="password"]::-webkit-contacts-auto-fill-button {
+  visibility: hidden !important;
+  display: none !important;
+  pointer-events: none !important;
+}
+
+.clay-input {
+  width: 100%;
+  height: 2.75rem; /* 44px touch target */
+  padding: 0 1rem;
+  font-size: 0.875rem;
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  outline: none;
+  box-shadow: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.clay-input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 0.85;
+}
+
+/* Guaranteed padding classes so leading/trailing icons never overlap text or placeholders */
+.clay-input-has-left-icon,
+.clay-input.has-left-icon,
+.clay-input-icon-left {
+  padding-left: 2.75rem !important; /* 44px left clearance */
+}
+
+.clay-input-has-right-icon,
+.clay-input.has-right-icon,
+.clay-input-icon-right {
+  padding-right: 2.75rem !important; /* 44px right clearance for toggle button */
+}
+
+.clay-input:focus {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+  background-color: var(--bg-surface);
+}
+
+.clay-input:not(:focus) {
+  box-shadow: none;
+}
+
+/* Search input with dedicated left padding guarantee */
+.clay-search-input {
+  padding-left: 2.75rem !important; /* 44px left padding so icon never overlaps hint text */
+  padding-right: 2.25rem !important;
+}
+
+/* Custom Dropdown (Select) */
+.clay-select {
+  width: 100%;
+  height: 2.75rem; /* 44px touch target */
+  padding: 0 2.25rem 0 1rem;
+  font-size: 0.875rem;
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: none;
+  outline: none;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.875rem center;
+  background-size: 1rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.clay-select:focus-visible {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.clay-select:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: var(--border-strong) !important;
+}
+
+/* Material 3 Status Badges */
+.clay-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-radius: 9999px;
+}
+
+.clay-badge-emerald {
+  background-color: var(--emerald-subtle);
+  color: var(--emerald);
+  border: 1px solid var(--emerald-border);
+}
+
+.clay-badge-amber {
+  background-color: var(--amber-subtle);
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
+}
+
+.clay-badge-rose {
+  background-color: var(--rose-subtle);
+  color: var(--rose);
+  border: 1px solid var(--rose-border);
+}
+
+.clay-badge-indigo {
+  background-color: var(--accent-subtle);
+  color: var(--accent);
+  border: 1px solid var(--accent-ring);
+}
+
+.clay-badge-neutral {
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Pulse animation for live socket */
+@keyframes pulseGlow {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(1.15);
+  }
+}
+
+.animate-pulse-glow {
+  animation: pulseGlow 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
