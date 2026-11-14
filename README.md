@@ -373,81 +373,349 @@ sudo systemctl enable --now valtry.service
 
 ## Remote Access & Public Link Tunneling
 
-By default, the Valtry console and API bind to `127.0.0.1:3000` to prevent unintended internet exposure. To access the web console remotely from your phone, laptop, or away from home, choose one of the following secure tunneling or reverse proxy methods:
+By default, the Valtry console and API bind to `127.0.0.1:3000`, so they are only reachable from the machine they run on. To open the console from your phone or laptop while away from home, use one of the methods below.
 
-### Option 1: Cloudflare Tunnel (Recommended — Free, HTTPS, No Open Ports)
+> [!IMPORTANT]
+> **Keep `HOST=127.0.0.1`.** Every method below runs on the same machine as Valtry and forwards traffic to `localhost:3000`, so you never need to bind to `0.0.0.0`. Never port-forward port 3000 on your router.
 
-Cloudflare Tunnels create a secure outbound connection from your machine to Cloudflare's edge without exposing your home IP or opening firewall ports.
+### Choose a Method
 
-1. **Quick Ad-Hoc Public URL:**
+| Method | Who can reach it | HTTPS | Stable URL | Best for |
+| :--- | :--- | :---: | :---: | :--- |
+| [SSH Tunnel](#option-1-ssh-tunnel-simplest-no-install) | Only you | *(n/a)* | *(n/a)* | Valtry running on a VPS or home server you can SSH into |
+| [Tailscale Serve](#option-2-tailscale-serve-private-recommended) | Only your own devices | ✅ | ✅ | **Recommended.** Private access from your phone and laptop |
+| [Cloudflare Tunnel](#option-3-cloudflare-tunnel) | Public (can be locked down with Cloudflare Access) | ✅ | Custom domain only | Public URL with a login wall in front |
+| [Tailscale Funnel](#option-4-tailscale-funnel-public) | Public | ✅ | ✅ | Quick public URL if you already use Tailscale |
+| [ngrok](#option-5-ngrok) | Public | ✅ | Free static domain | Short demos and testing |
+| [Caddy / Nginx](#option-6-reverse-proxy-with-https-caddy--nginx) | Public | ✅ | ✅ | Valtry hosted on a VPS with your own domain |
+
+> **Rule of thumb:** Prefer the private options (**SSH Tunnel**, **Tailscale Serve**). Valtry controls an active WhatsApp session, so exposing a public URL without an access layer means the administrator login page is reachable by the entire internet.
+
+---
+
+### Before You Expose the Console
+
+Complete this security checklist before using any public method:
+
+- [ ] Use a strong, unique admin password (a password manager is ideal). Do not reuse one from another service.
+- [ ] Set a long random `LOCAL_API_KEY` in `.env` (or leave it empty if you do not use the REST API remotely).
+- [ ] Set `ALLOWED_ORIGINS` in `.env` to your tunnel or domain URL, for example: `ALLOWED_ORIGINS=https://console.yourdomain.com`.
+- [ ] Keep `WHATSAPP_DRY_RUN=true` until you have confirmed the remote setup works reliably.
+- [ ] Do not leave quick or temporary tunnels running unattended.
+- [ ] Never share your tunnel URL or one-time setup secret publicly.
+
+---
+
+### Option 1: SSH Tunnel (Simplest, No Install)
+
+Use this if Valtry runs on a VPS or another machine you can SSH into. Nothing is exposed publicly, and the connection is encrypted by SSH.
+
+On your laptop or client terminal:
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 youruser@your-server-ip
+```
+
+Then open `http://127.0.0.1:3000` in your laptop's browser.
+
+- `-N` keeps the session open without executing a remote shell command.
+- `-L 3000:127.0.0.1:3000` forwards your local port 3000 to the remote server's `127.0.0.1:3000`.
+- If port 3000 is already in use locally, change the local port: e.g. `-L 8080:127.0.0.1:3000` and browse to `http://127.0.0.1:8080`.
+
+**Keep it alive automatically (optional):**
+
+```bash
+# Debian / Ubuntu
+sudo apt install autossh
+autossh -M 0 -N -L 3000:127.0.0.1:3000 youruser@your-server-ip
+```
+
+On Windows, use the built-in OpenSSH client in PowerShell (same command) or PuTTY (Connection > SSH > Tunnels).
+
+---
+
+### Option 2: Tailscale Serve (Private, Recommended)
+
+[Tailscale](https://tailscale.com/) creates an encrypted private mesh network (a "tailnet") between your own devices. `tailscale serve` publishes Valtry only inside your tailnet, with automatic HTTPS certificates. No public URL, no open ports.
+
+1. **Install Tailscale on the machine running Valtry:**
    ```bash
-   # Install cloudflared, then run:
-   cloudflared tunnel --url http://localhost:3000
-   ```
-   Cloudflare outputs a random HTTPS URL (e.g., `https://random-subdomain.trycloudflare.com`) giving instant, secure access to your Valtry console.
+   # Linux
+   curl -fsSL https://tailscale.com/install.sh | sh
 
-2. **Persistent Custom Domain:**
+   # macOS (Homebrew)
+   brew install --cask tailscale
+
+   # Windows: Download installer from https://tailscale.com/download
+   ```
+
+2. **Sign in:**
+   ```bash
+   sudo tailscale up
+   ```
+   Open the printed link in a browser and authenticate.
+
+3. **Install Tailscale on your mobile phone or laptop** (from App Store, Google Play, or the download page) and sign in with the same account.
+
+4. **Enable HTTPS certificates (one-time):** In the [Tailscale Admin Console](https://login.tailscale.com/admin/dns), enable **MagicDNS** and **HTTPS Certificates**.
+
+5. **Publish Valtry to your tailnet:**
+   ```bash
+   tailscale serve --bg 3000
+   ```
+   *(Requires Tailscale 1.52 or newer).* Check status with:
+   ```bash
+   tailscale serve status
+   ```
+
+6. **Open the console** from any device logged into your Tailscale account:
+   ```text
+   https://<machine-name>.<tailnet-name>.ts.net
+   ```
+
+To stop sharing:
+```bash
+tailscale serve reset
+```
+
+---
+
+### Option 3: Cloudflare Tunnel
+
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) creates an outbound-only connection from your machine to Cloudflare's global edge network, so you do not need to open firewall ports and your origin IP address remains hidden.
+
+1. **Install cloudflared:**
+   ```bash
+   # macOS
+   brew install cloudflared
+
+   # Windows
+   winget install --id Cloudflare.cloudflared
+
+   # Debian / Ubuntu
+   sudo mkdir -p --mode=0755 /usr/share/keyrings
+   curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+   echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
+   sudo apt-get update && sudo apt-get install cloudflared
+   ```
+   *(For Docker and other platforms, see the [official downloads page](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)).*
+
+#### A. Quick Tunnel (Testing Only, No Account Needed)
+
+```bash
+cloudflared tunnel --url http://localhost:3000
+```
+
+Cloudflare generates a random HTTPS URL such as `https://random-words.trycloudflare.com`. Open it from any device.
+- The URL changes every time you restart the command.
+- It is public, so anyone with the URL can reach your login page.
+- Stop it with `Ctrl+C` when finished.
+
+#### B. Permanent Tunnel with Your Own Domain
+
+Requires a free Cloudflare account with a domain whose DNS is managed by Cloudflare:
+
+1. **Log in:**
+   ```bash
+   cloudflared tunnel login
+   ```
+2. **Create the tunnel:**
    ```bash
    cloudflared tunnel create valtry
+   ```
+   *(Note the Tunnel UUID and credentials file path printed).*
+3. **Create configuration (`~/.cloudflared/config.yml`):**
+   ```yaml
+   tunnel: <TUNNEL-UUID>
+   credentials-file: /home/youruser/.cloudflared/<TUNNEL-UUID>.json
+   ingress:
+     - hostname: console.yourdomain.com
+       service: http://localhost:3000
+     - service: http_status:404
+   ```
+4. **Create the DNS route:**
+   ```bash
    cloudflared tunnel route dns valtry console.yourdomain.com
+   ```
+5. **Run the tunnel:**
+   ```bash
    cloudflared tunnel run valtry
    ```
+6. **Install as a system service (Linux/macOS):**
+   ```bash
+   sudo cloudflared service install
+   sudo systemctl enable --now cloudflared
+   ```
 
-### Option 2: Tailscale Funnel / Serve (Encrypted WireGuard Mesh)
+#### C. Add a Login Wall with Cloudflare Access (Strongly Recommended)
 
-If you already use [Tailscale](https://tailscale.com/):
+Cloudflare Access adds an enterprise identity verification layer in front of Valtry before visitors reach your login page:
 
-- **Private Encrypted Mesh (Tailnet Devices Only):**
-  ```bash
-  tailscale serve --bg 3000
-  ```
-- **Public Internet Funnel with HTTPS:**
-  ```bash
-  tailscale funnel --bg 3000
-  ```
+1. Open the [Cloudflare Zero Trust Dashboard](https://one.dash.cloudflare.com/) and go to **Access > Applications > Add an application > Self-hosted**.
+2. Set the application domain to `console.yourdomain.com`.
+3. Add a policy:
+   - **Action:** `Allow`
+   - **Include:** `Emails` &rarr; Enter your personal email address.
+4. Save. Visitors must now verify with a one-time PIN sent to your email before they can view or interact with the Valtry console.
 
-### Option 3: Ngrok
+---
 
+### Option 4: Tailscale Funnel (Public)
+
+Funnel is the public counterpart to Tailscale Serve: anyone on the internet can open the URL. Use it only if you must access Valtry from a device that cannot run the Tailscale client.
+
+1. Complete steps 1 through 4 from [Option 2: Tailscale Serve](#option-2-tailscale-serve-private-recommended).
+2. Enable Funnel in the [Access Controls](https://login.tailscale.com/admin/acls) policy by adding the `funnel` attribute:
+   ```json
+   "nodeAttrs": [
+     {
+       "target": ["autogroup:member"],
+       "attr": ["funnel"]
+     }
+   ]
+   ```
+3. Start Funnel:
+   ```bash
+   tailscale funnel --bg 3000
+   tailscale funnel status
+   ```
+4. Open `https://<machine-name>.<tailnet-name>.ts.net` from any browser.
+
+To stop sharing:
 ```bash
-# Install ngrok and start an HTTP tunnel
-ngrok http 3000
-```
-Ngrok provides an HTTPS URL redirecting traffic to your local server. Remember to add your ngrok domain to `ALLOWED_ORIGINS` if strict origin checking is enabled.
-
-### Option 4: LocalTunnel (Zero-Install Quick Test)
-
-```bash
-npx localtunnel --port 3000
+tailscale funnel reset
 ```
 
-### Option 5: Production Reverse Proxy with HTTPS (Caddy / Nginx)
+> [!WARNING]
+> Funnel exposes your console to the public internet. Complete the [security checklist](#before-you-expose-the-console) before starting Funnel.
 
-For self-hosted VPS or cloud servers with a domain:
+---
 
-**Caddy (`/etc/caddy/Caddyfile` — Automatic Let's Encrypt SSL):**
-```caddy
-console.yourdomain.com {
-    reverse_proxy 127.0.0.1:3000
-}
-```
+### Option 5: ngrok
 
-**Nginx (`/etc/nginx/sites-available/valtry`):**
-```nginx
-server {
-    server_name console.yourdomain.com;
+[ngrok](https://ngrok.com/) is the quickest way to spin up a secure HTTPS URL for quick demonstrations.
 
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
+1. Create a free account at [ngrok.com](https://ngrok.com/) and copy your authtoken.
+2. Install ngrok:
+   ```bash
+   # macOS
+   brew install ngrok
+
+   # Linux (snap)
+   sudo snap install ngrok
+
+   # Windows (Chocolatey)
+   choco install ngrok
+   ```
+3. Configure your authtoken:
+   ```bash
+   ngrok config add-authtoken <YOUR_AUTHTOKEN>
+   ```
+4. Start the tunnel:
+   ```bash
+   ngrok http 3000
+   ```
+5. *(Optional)* Use your free static domain from the ngrok dashboard:
+   ```bash
+   ngrok http --url=your-name.ngrok-free.app 3000
+   ```
+
+*Notes:*
+- Add your ngrok URL to `ALLOWED_ORIGINS` in `.env` and restart Valtry.
+- The tunnel stops when you close your terminal session.
+
+---
+
+### Option 6: Reverse Proxy with HTTPS (Caddy / Nginx)
+
+Use this when hosting Valtry on a VPS with a static public IP and custom domain. The proxy handles SSL termination and reverse-proxies requests to Valtry on `127.0.0.1:3000`.
+
+**Prerequisites:**
+- DNS A record (`console.yourdomain.com`) pointing to your server's public IP.
+- Firewall open for ports 80 and 443 only (port 3000 kept closed):
+  ```bash
+  sudo ufw allow 22/tcp
+  sudo ufw allow 80/tcp
+  sudo ufw allow 443/tcp
+  sudo ufw deny 3000/tcp
+  sudo ufw enable
+  ```
+
+#### Caddy (Automatic HTTPS — Recommended)
+
+1. **Install Caddy (Debian / Ubuntu):**
+   ```bash
+   sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+   sudo apt update && sudo apt install caddy
+   ```
+
+2. **Configure `/etc/caddy/Caddyfile`:**
+   ```caddy
+   console.yourdomain.com {
+       reverse_proxy 127.0.0.1:3000
+   }
+   ```
+
+3. **Reload:**
+   ```bash
+   sudo systemctl reload caddy
+   ```
+   *Caddy automatically provisions and renews Let's Encrypt certificates and supports WebSocket upgrades natively.*
+
+#### Nginx + Certbot
+
+1. **Install:**
+   ```bash
+   sudo apt install -y nginx certbot python3-certbot-nginx
+   ```
+
+2. **Configure `/etc/nginx/sites-available/valtry`:**
+   ```nginx
+   server {
+       listen 80;
+       server_name console.yourdomain.com;
+
+       location / {
+           proxy_pass http://127.0.0.1:3000;
+           proxy_http_version 1.1;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection "upgrade";
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+           proxy_read_timeout 86400;
+       }
+   }
+   ```
+
+3. **Enable site and reload:**
+   ```bash
+   sudo ln -s /etc/nginx/sites-available/valtry /etc/nginx/sites-enabled/
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
+4. **Obtain SSL Certificate:**
+   ```bash
+   sudo certbot --nginx -d console.yourdomain.com
+   ```
+
+---
+
+### Troubleshooting Remote Access
+
+| Problem | Root Cause & Resolution |
+| :--- | :--- |
+| **502 Bad Gateway** or tunnel connects but page fails | Valtry is not running, or bound to a different port. Confirm `npm start` is active and `PORT=3000`. |
+| **Console loads but live QR / telemetry do not update** | WebSockets are blocked. In Nginx, verify `Upgrade` and `Connection` headers are configured. Caddy, Cloudflare, Tailscale, and ngrok support WebSockets natively. |
+| **Origin or CORS error in browser console** | Add your full tunnel URL (including `https://`) to `ALLOWED_ORIGINS` in `.env`, then restart Valtry. |
+| **Cannot log in over HTTPS but works locally** | Ensure your reverse proxy forwards `X-Forwarded-Proto: https` so cookie and security checks succeed. |
+| **Tunnel URL changed unexpectedly** | Quick Cloudflare tunnels and free ngrok URLs assign dynamic subdomains. Use a permanent Cloudflare tunnel or a static ngrok domain. |
+| **`tailscale serve` command not recognized** | Upgrade Tailscale to version 1.52 or newer (`sudo tailscale update`). |
+| **Funnel does not start** | Ensure Funnel is enabled in your Tailscale admin Access Controls ACL file. |
+| **Port 3000 reachable directly from the internet** | Block port 3000 in your firewall (`sudo ufw deny 3000/tcp`) and confirm `HOST=127.0.0.1` in `.env`. |
 
 ---
 

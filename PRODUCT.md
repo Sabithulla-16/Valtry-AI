@@ -1,85 +1,72 @@
-# Product
+# Product Specification
 
 <!-- impeccable:product-schema 1 -->
 
 ## Platform
-web
+Modern Web Single-Page Application (SPA) + Node.js Headless Background Service.
 
 ## Stack
-Modern Web Admin Dashboard: React / Vite + Tailwind CSS (SPA) connecting over HTTP REST and WebSocket (`socket.io-client`) to the local Express backend (`http://localhost:3000/api/v1`).
+- **Frontend Console:** React 19, Tailwind CSS v4, Lucide React icons, Vite 8, Socket.IO Client.
+- **Backend Core:** Node.js (>= 22.12.0), Express 4 REST API, Socket.IO Server, native `node:sqlite` with Write-Ahead Logging (WAL).
+- **Messaging Adapter:** Baileys 7 WebSocket client for WhatsApp Web protocol.
+- **AI Inference:** Groq Cloud API (OpenAI-compatible) with multi-model cascade failover.
+- **Cryptography:** Node.js `node:crypto` (AES-256-GCM, HMAC-SHA-256, constant-time `timingSafeEqual`).
+- **Containerization:** Docker & Docker Compose with persistent volume bindings.
 
-## Users
-Primary User: System Administrators, AI Engineers, and Community Operators running Valtry WhatsApp AI.
-Situation: Managing a local or hosted Baileys WhatsApp client powered by Groq Cloud inference, responsible for privacy, model routing health, and strict user access control.
-Job: Monitor connection lifecycle, approve or revoke user access in real time, configure AI model failover and quotas, audit conversation history securely, and troubleshoot runtime events.
+## Target Users
+- **Primary User:** System Administrators, AI Engineers, and Developers running personal or small-team AI assistants over WhatsApp.
+- **Situation:** Operating an unofficial Baileys WhatsApp bot bridge connected to high-speed LLM inference, requiring strict access control, zero plain-text data leaks, and high observability.
+- **Job:** Monitor connection states, pair via QR code, approve/block contacts in real time, inspect encrypted memory snapshots, configure multi-model cascades, and access the console remotely via secure tunnels.
 
 ## Product Purpose
-Valtry WhatsApp AI Admin Console provides a comprehensive, secure, and observable control plane for managing an unofficial WhatsApp bot bridge. Success means zero unauthorized access, reliable model uptime with fallback chains, instant QR re-authentication, full auditability, and clear operational visibility over conversation memory.
+Valtry WhatsApp AI provides a private, zero-trust, observable control plane for personal WhatsApp AI automation. Success is defined by:
+1. **Zero Unauthorized Access:** Unapproved senders are dropped at the network boundary.
+2. **Reliable Inference:** Automatic tiered failover across primary and fallback models when rate limits occur.
+3. **Data Security:** Conversation memories are sealed with AES-256-GCM and pseudonymous HMAC identifiers.
+4. **Instant Actionability:** One-click contact approvals, QR code pairing, and live prompt testing.
 
-## Positioning
-An enterprise-grade, privacy-first management console for high-performance open-source WhatsApp AI bots, featuring cryptographic memory guarantees (AES-256-GCM + HMAC-SHA-256 pseudonymization), granular multi-tier contact authorization, and real-time Groq model router failover.
+## Capabilities & Constraints
 
-## Operating Context
-- Deployed as a web dashboard accessible via desktop/tablet browsers.
-- Interacts with a stateful Node.js backend using SQLite WAL persistence, Baileys socket connection, and encrypted files on disk.
-- Operates in environments ranging from local developer machines (`localhost:3000`) to internal network VPS servers.
-- Continuous real-time updates pushed via WebSocket events (`whatsapp.status`, `whatsapp.qr`, `contact.detected`, `ai.request.*`, `config.updated`).
-
-## Capabilities and Constraints
 ### Capabilities
-1. **Authentication & Security Setup**:
-   - One-time initial setup flow with `setupSecret` from server files/logs.
-   - JWT authentication with access/refresh token rotation, rate-limited login, and password management.
-2. **WhatsApp Lifecycle & Session Management**:
-   - Live socket status indicator (CONNECTED, CONNECTING, DISCONNECTED).
-   - Dynamic QR code generation, rendering, and countdown expiry for WhatsApp Web multi-device pairing.
-   - One-click Connect, Disconnect, and Logout (session wipe).
-   - Display of linked WhatsApp JID, phone number, and profile name.
-   - Dry-run and Group messaging switches.
-3. **Contact Access Control & Allowlist**:
-   - Real-time detection alerts for incoming unknown senders (`PENDING`).
-   - One-click Approve, Reject, Revoke, and Delete actions.
-   - Manual contact addition by phone number or JID with pre-approval.
-   - Privacy-preserving masked phone numbers and HMAC-hashed chat identifiers.
-4. **AI Provider & Model Router Management**:
-   - Groq API credentials management with masked display and live connection test.
-   - Model catalog browsing, latency, quota, cooldown, and error tracking.
-   - Active model selector: Primary Text Model, Fallback Models chain, and Vision Model.
-   - On-demand single-turn model completion test.
-5. **Conversations & Memory Explorer**:
-   - Thread list with contact metadata, last active timestamp, and message counts.
-   - Decrypted message viewer showing user/assistant exchanges and vision payload markers.
-   - One-click conversation wipe / reset (`!reset`).
-   - Global memory storage metrics and database statistics.
-6. **Live Telemetry & Audit Logs**:
-   - Real-time event stream (WebSocket events for socket states, incoming messages, AI durations).
-   - Filterable security audit logs (logins, contact approvals, model changes, config updates).
-   - Runtime configuration editor for AI, WhatsApp, and response formatting rules.
+1. **Zero-Trust Contact Firewall:**
+   - Incoming contacts default to `PENDING` status.
+   - One-click Approve, Block, Revoke, and Delete operations.
+   - Built-in administrative self-chat ("Message Yourself") bypass with immediate authorization.
+   - Masked phone numbers and HMAC-SHA-256 pseudonymous identifiers (`chat_<64-hex>`).
+
+2. **Multi-Model Intelligence Cascade:**
+   - Primary Text Model: `openai/gpt-oss-120b` (or custom user model).
+   - Automated Failover Cascade: `openai/gpt-oss-20b` &rarr; `qwen/qwen3.8-27b`.
+   - Multimodal Vision Routing: Inbound photos are sized-checked, encoded as data URLs, and dispatched directly to `qwen/qwen3.8-27b` without disk persistence.
+   - In-flight timeout guards, transient retry classification, and model cooldown tracking.
+
+3. **WhatsApp Web Lifecycle Management:**
+   - Real-time connection states (`CONNECTED`, `CONNECTING`, `DISCONNECTED`).
+   - Dynamic QR code generation with countdown timer and automatic regeneration.
+   - Monotonic `connectionGeneration` counters and QR freshness guards to prevent stale socket leaks.
+   - Session logout with clean credential removal and atomic state reset.
+
+4. **Cryptographic Memory Vault:**
+   - Per-conversation thread history sealed with authenticated AES-256-GCM on disk.
+   - 256-bit auto-generated keys in `data/security-keys.json` with strict `0600` permissions.
+   - In-console decrypted conversation viewer and in-chat memory reset commands (`!reset`).
+
+5. **Dark Claymorphic Control Console:**
+   - Responsive multi-device layout (Desktop, Tablet, Mobile).
+   - Tabs: Overview, WhatsApp Client, AI Models, Contacts & Access, Conversation Vault, Telemetry & Audits, Settings.
+   - Real-time WebSocket event streaming (`whatsapp.status`, `whatsapp.qr`, `contact.detected`, `config.updated`).
+   - Clean keyboard-accessible forms with focus rings, toast alerts, and confirmation dialogs.
+
+6. **Deployment & Remote Access:**
+   - Production Docker container and `docker-compose.yml` with persistent volume mounts.
+   - Support for SSH tunneling, Tailscale Serve (private HTTPS mesh), Cloudflare Tunnels (Zero Trust login walls), and Caddy/Nginx reverse proxies.
 
 ### Constraints
-- Unofficial WhatsApp integration requires fast discovery and safe reconnect flows.
-- PII must remain masked in non-administrative views; cryptographic HMAC hashes are used as identifiers.
-- Dashboard must remain resilient when backend or WhatsApp socket is disconnected.
-
-## Brand Commitments
-- Name: Valtry WhatsApp AI Console
-- Aesthetic Tone: Clean Minimalist Enterprise SaaS (balanced neutral theme, high legibility, structured cards, precise data density).
-- Voice: Clear, technical, calm, and reassuring in error states.
-
-## Evidence on Hand
-- Complete OpenAPI v3 specification at `docs/openapi.yaml`.
-- Detailed REST API documentation at `docs/API.md`.
-- Architecture & Security specifications at `docs/ARCHITECTURE.md` and `docs/SECURITY.md`.
-- Live WebSocket event documentation at `docs/WEBSOCKET_EVENTS.md`.
-- Verified test suites for Auth, Contacts, Config, AI Router, and Socket Integration in `scripts/`.
+- Unofficial Baileys protocol requires adherence to small-scale usage (5–10 approved contacts); not for production mass-messaging.
+- Server binds to `127.0.0.1` locally; remote access must use secure tunnels or reverse proxies with HTTPS.
 
 ## Product Principles
-1. **Safety First, Fail Closed**: Default to non-approved contact rejection and dry-run safety until explicitly authorized.
-2. **Real-Time Observability**: Always reflect the ground truth of the WhatsApp socket, AI inference latencies, and pending queues via live WebSocket feeds.
-3. **Information Density with Restraint**: Clean enterprise layout with structured cards, unambiguous status badges, and zero decorative fluff.
-4. **Instant Actionability**: Urgent workflows (QR code pairing, approving a pending customer, toggling emergency fallback) must be accessible within one click.
-
-## Accessibility & Inclusion
-- WCAG 2.1 AA compliance: minimum 4.5:1 text contrast on light/dark surfaces.
-- Full keyboard navigability for modal dialogs, tables, and quick approval buttons.
-- Clear status indicators combining color, icons, and text labels (never color alone).
+1. **Safety First, Fail Closed:** All unknown incoming traffic is stopped until explicitly authorized.
+2. **True Ground-Truth Observability:** Status indicators and telemetry streams reflect actual live socket and API states.
+3. **Data Minimization:** Raw phone numbers and unencrypted message bodies are never written to logs or disk.
+4. **Effortless Prototyping:** Dry-run mode allows complete prompt and vision testing before enabling live messaging.
