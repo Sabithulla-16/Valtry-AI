@@ -2,6 +2,9 @@ import { getFirewallSettings, updateFirewallSettings } from './firewall-service.
 import { getAiConfig, getWhatsAppConfig, updateCategoryConfig } from './runtime-config-service.js';
 import { config } from '../config.js';
 import { getWhatsAppStatus, getWhatsAppAccount, sendOutgoingMessage } from './whatsapp-service.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('commands');
 
 function formatUptime(seconds) {
   const d = Math.floor(seconds / 86400);
@@ -162,6 +165,6 @@ export async function handleSelfChatCommand(chatId, text) {
     }
   }
 
-  console.log(`[Command] Executed "${command}" for ${chatId}. Sending response...`);
+  log.debug('Executed self-chat command', { command });
   return await sendOutgoingMessage(chatId, replyText);
 }

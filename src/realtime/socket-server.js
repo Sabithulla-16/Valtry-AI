@@ -13,10 +13,13 @@ import { getWhatsAppStatus, sendOutgoingMessage } from '../services/whatsapp-ser
 import { getAiConfig } from '../services/runtime-config-service.js';
 import { config } from '../config.js';
 import { isSupabaseEnabled } from '../supabase.js';
+import { createLogger } from '../logger.js';
 import {
   saveMessageToSupabase,
   deletePendingForChatFromSupabase
 } from '../services/supabase-store.js';
+
+const log = createLogger('socket');
 
 let ioInstance = null;
 
@@ -69,14 +72,22 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
   });
 
   io.on('connection', (socket) => {
-    // Helper to guard events against unauthenticated sockets
+    // Helper to guard events against unauthenticated sockets and unhandled throws
     const requireAuth = (handler) => {
       return async (...args) => {
         if (!socket.user) {
           socket.emit('error', { code: 'UNAUTHORIZED', message: 'Authentication required' });
           return;
         }
-        return handler(...args);
+        try {
+          return await handler(...args);
+        } catch (err) {
+          log.error('Unhandled socket handler error', { error: err?.message || String(err) });
+          socket.emit('error', {
+            code: 'INTERNAL_ERROR',
+            message: process.env.NODE_ENV === 'production' ? 'Internal socket error' : (err?.message || 'Socket error')
+          });
+        }
       };
     };
 
@@ -123,7 +134,7 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
 
       const fw = getFirewallSettings();
       if (fw.dryRun) {
-        console.log(`[DRY RUN] Would send to ${jid}: ${body}`);
+        log.debug('Dry-run send suppressed', { chatHash });
         socket.emit('sent', { id: `sim-${Date.now()}` });
         return;
       }

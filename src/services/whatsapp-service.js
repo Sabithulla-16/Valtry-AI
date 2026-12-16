@@ -29,12 +29,15 @@ import {
 } from './firewall-service.js';
 import { isCommand, handleSelfChatCommand } from './command-handler.js';
 import { isSupabaseEnabled, uploadMediaToSupabase } from '../supabase.js';
+import { createLogger } from '../logger.js';
 import { useSupabaseAuthState, clearSupabaseAuthState } from './whatsapp-auth-supabase.js';
 import {
   upsertContactInSupabase,
   saveMessageToSupabase,
   savePendingToSupabase
 } from './supabase-store.js';
+
+const log = createLogger('whatsapp');
 import { getConnectedSocketCount } from '../realtime/socket-server.js';
 import { routeAI } from '../model-router.js';
 import { getAiConfig } from './runtime-config-service.js';
@@ -383,17 +386,17 @@ async function handleIncomingMessage(sock, message, upsertType) {
   // Intercept and handle management commands in self-chat or from the account owner
   if ((isSelfChat || message.key.fromMe) && isCommand(trimmedText)) {
     try {
-      console.log(`[WhatsApp] Intercepted command "${trimmedText}" from ${chatId}`);
+      log.debug('Intercepted self-chat command', { isSelfChat });
       await handleSelfChatCommand(chatId, trimmedText);
       return;
     } catch (cmdErr) {
-      console.error('[WhatsApp] Failed to execute command:', cmdErr);
+      log.error('Command execution failed', { error: cmdErr.message });
       await sendOutgoingMessage(chatId, `⚠️ Failed to execute command: ${cmdErr.message}`);
       return;
     }
   }
 
-  console.log(`[WhatsApp] Inbound message from ${chatId} (selfChat: ${isSelfChat}): "${trimmedText.slice(0, 50)}"`);
+  log.debug('Inbound WhatsApp message received', { isSelfChat, hasMedia: Boolean(imageMessage) });
 
   const rawTimestamp = message.messageTimestamp;
   const seconds = typeof rawTimestamp?.toNumber === 'function' ? rawTimestamp.toNumber() : Number(rawTimestamp);
@@ -457,7 +460,7 @@ async function handleIncomingMessage(sock, message, upsertType) {
     const connectedSockets = getConnectedSocketCount();
     if (isSelfChat && connectedSockets === 0 && (text || media)) {
       try {
-        console.log(`[WhatsApp] Standalone self-chat AI processing for: "${(text || '[Image]').slice(0, 50)}"...`);
+        log.debug('Processing standalone self-chat AI request', { hasMedia: Boolean(media) });
         const ai = getAiConfig();
         const activeSystemPrompt = (ai?.systemPrompt || envConfig.systemPrompt || '').trim();
         const messages = [];
@@ -492,7 +495,7 @@ async function handleIncomingMessage(sock, message, upsertType) {
           }
         }
       } catch (aiErr) {
-        console.error('[WhatsApp] Standalone self-chat AI error:', aiErr);
+        log.error('Standalone self-chat AI error', { error: aiErr.message });
         await sendOutgoingMessage(chatId, `⚠️ AI processing error: ${aiErr.message}`);
       }
     }
@@ -561,11 +564,11 @@ export async function connectWhatsAppClient({ force = false } = {}) {
   let saveCreds;
 
   if (isSupabaseEnabled()) {
-    console.log('[WhatsApp] Using Supabase-backed persistent auth state (valtry_whatsapp_auth).');
+    log.info('Using Supabase-backed persistent WhatsApp auth state');
     ({ state, saveCreds } = await useSupabaseAuthState());
   } else {
     await mkdir(authDir, { recursive: true });
-    console.log('[WhatsApp] Auth credentials are kept on local disk; configure Supabase for cloud persistence.');
+    log.info('Using local disk WhatsApp auth state');
     ({ state, saveCreds } = await useMultiFileAuthState(authDir));
   }
   if (currentGen !== connectionGeneration) {
@@ -715,7 +718,7 @@ export async function connectWhatsAppClient({ force = false } = {}) {
 
       await removeQrImage();
       if (currentGen !== connectionGeneration) return;
-      console.log('[WhatsApp] Connected and authenticated.');
+      log.info('WhatsApp connected and authenticated');
       emitCurrentStatus();
 
       // Start periodic health event emitter (every 30 seconds)
@@ -733,7 +736,10 @@ export async function connectWhatsAppClient({ force = false } = {}) {
 
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-      console.warn(`[WhatsApp Disconnect] Code: ${statusCode || 'unknown'}, Error:`, lastDisconnect?.error?.message || lastDisconnect?.error || 'No error details');
+      log.warn('WhatsApp disconnected', {
+        statusCode: statusCode || 'unknown',
+        reason: lastDisconnect?.error?.message || 'unknown'
+      });
       currentQr = null;
       activeSocket = null;
       await removeQrImage();
