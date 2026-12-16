@@ -66,11 +66,11 @@ function savePersistedAdmin(user) {
   }
 }
 
-function syncUserToSupabase(user) {
+async function syncUserToSupabase(user) {
   if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) return;
   const supabase = getSupabaseAdmin();
   if (!supabase || !user) return;
-  supabase
+  const { error } = await supabase
     .from('valtry_admin_credentials')
     .upsert({
       id: user.id,
@@ -78,17 +78,22 @@ function syncUserToSupabase(user) {
       password_hash: user.password_hash,
       created_at: user.created_at,
       updated_at: user.updated_at
-    }, { onConflict: 'id' })
-    .then(({ error }) => {
-      if (error) console.warn('[Auth Supabase] Failed to sync user:', error.message);
-    });
+    }, { onConflict: 'id' });
+  if (error) {
+    log.warn('Failed to sync user to Supabase', { error: error.message });
+  }
 }
 
-function syncSessionToSupabase(session) {
+async function syncSessionToSupabase(session) {
   if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) return;
   const supabase = getSupabaseAdmin();
   if (!supabase || !session) return;
-  supabase
+  // Ensure parent user row exists in Supabase before inserting session (prevents FK race)
+  const user = usersById.get(session.user_id);
+  if (user) {
+    await syncUserToSupabase(user);
+  }
+  const { error } = await supabase
     .from('valtry_sessions')
     .upsert({
       id: session.id,
@@ -98,10 +103,10 @@ function syncSessionToSupabase(session) {
       expires_at: Date.parse(session.expires_at),
       refresh_expires_at: Date.parse(session.refresh_expires_at),
       created_at: session.created_at
-    }, { onConflict: 'id' })
-    .then(({ error }) => {
-      if (error) console.warn('[Auth Supabase] Failed to sync session:', error.message);
-    });
+    }, { onConflict: 'id' });
+  if (error) {
+    log.warn('Failed to sync session to Supabase', { error: error.message });
+  }
 }
 
 function deleteSessionFromSupabase(tokenHash) {
