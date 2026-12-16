@@ -230,6 +230,22 @@ export default function App() {
           }
         }
 
+        // Attach the image payload to the latest user message so the vision model sees it
+        if (data.media) {
+          const lastIdx = contextMessages.length - 1;
+          const lastMsg = contextMessages[lastIdx];
+          const textPart = typeof lastMsg?.content === 'string' && lastMsg.content.trim() && lastMsg.content !== '[Image]'
+            ? lastMsg.content
+            : (data.body || 'Describe or answer about this image.');
+          contextMessages[lastIdx] = {
+            role: 'user',
+            content: [
+              { type: 'text', text: textPart },
+              { type: 'image_url', image_url: { url: data.media } }
+            ]
+          };
+        }
+
         const correlationId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         activePromptsRef.current.set(correlationId, {
           chatHash: data.chatHash,
