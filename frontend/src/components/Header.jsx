@@ -110,10 +110,10 @@ export default function Header({
             >
               <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[11px] font-bold flex-shrink-0" 
                    style={{ backgroundColor: 'var(--accent)' }}>
-                {adminUser?.username?.[0]?.toUpperCase() || 'A'}
+                {adminUser?.username?.[0]?.toUpperCase() || 'U'}
               </div>
               <span className="font-semibold hidden sm:inline max-w-[100px] truncate" style={{ color: 'var(--text-primary)' }}>
-                {adminUser?.username || 'Admin'}
+                {adminUser?.username || 'Account'}
               </span>
               <ChevronDown className={`w-3.5 h-3.5 text-secondary transition-transform duration-200 ${menuOpen ? 'rotate-180' : ''}`} style={{ color: 'var(--text-secondary)' }} />
             </button>
@@ -133,14 +133,14 @@ export default function Header({
                      style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}>
                   <div className="w-9 h-9 rounded-xl flex items-center justify-center text-white text-sm font-bold flex-shrink-0" 
                        style={{ backgroundColor: 'var(--accent)' }}>
-                    {adminUser?.username?.[0]?.toUpperCase() || 'A'}
+                    {adminUser?.username?.[0]?.toUpperCase() || 'U'}
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {adminUser?.username || 'admin'}
+                      {adminUser?.username || 'Account'}
                     </p>
                     <p className="text-[11px] text-secondary flex items-center gap-1" style={{ color: 'var(--text-secondary)' }}>
-                      <User className="w-3 h-3" /> System Administrator
+                      <User className="w-3 h-3" /> Signed-in User
                     </p>
                   </div>
                 </div>
@@ -245,7 +245,7 @@ export default function Header({
                     style={{ color: 'var(--text-primary)' }}
                   >
                     <Key className="w-3.5 h-3.5 text-secondary" style={{ color: 'var(--text-secondary)' }} />
-                    Change Admin Password
+                    Change Password
                   </button>
                   
                   <button

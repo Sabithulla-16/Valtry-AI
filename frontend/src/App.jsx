@@ -123,10 +123,15 @@ export default function App() {
         if (getAccessToken()) {
           try {
             const meRes = await api('/auth/me');
-            if (meRes.data?.user) {
-              setAdminUser(meRes.data.user);
+            const userObj = meRes.data?.user || meRes.data;
+            if (userObj?.username) {
+              setAdminUser(userObj);
+            } else {
+              clearTokens();
+              setAuthModal({ isOpen: true, mode: 'login' });
             }
           } catch {
+            clearTokens();
             setAuthModal({ isOpen: true, mode: 'login' });
           }
         } else {
