@@ -894,6 +894,25 @@ export async function logoutWhatsAppClient() {
   return logoutPromise;
 }
 
+export async function resetWhatsAppSessionOnBoot() {
+  connectionState = 'DISCONNECTED';
+  currentQr = null;
+  linkedAccount = null;
+  sessionConnectedAtMs = 0;
+
+  if (isSupabaseEnabled()) {
+    await clearSupabaseAuthState();
+  }
+  const authDir = path.resolve(envConfig.waAuthDir);
+  try {
+    await rm(authDir, { recursive: true, force: true });
+  } catch {
+    // ignore
+  }
+  await removeQrImage();
+  log.info('Cleared previous WhatsApp session state on server startup');
+}
+
 export function getWhatsAppStatus() {
   const fw = getFirewallSettings();
   return {
