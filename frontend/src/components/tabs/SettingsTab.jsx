@@ -344,7 +344,7 @@ export default function SettingsTab({ onShowToast, onConfirm }) {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
             <button
               type="button"
               disabled={isExporting}
@@ -368,18 +368,18 @@ export default function SettingsTab({ onShowToast, onConfirm }) {
                   setIsExporting(false);
                 }
               }}
-              className="clay-btn-base btn-size-md clay-btn-primary text-xs font-bold flex items-center gap-1.5"
+              className="clay-btn-base btn-size-md clay-btn-primary w-full sm:w-auto text-xs font-bold flex items-center justify-center gap-1.5"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-4 h-4 shrink-0" />
               <span>{isExporting ? 'Exporting...' : 'Export Encrypted Backup'}</span>
             </button>
             <button
               type="button"
               disabled={isImporting}
               onClick={() => fileInputRef.current?.click()}
-              className="clay-btn-base btn-size-md clay-btn-secondary text-xs font-bold flex items-center gap-1.5"
+              className="clay-btn-base btn-size-md clay-btn-secondary w-full sm:w-auto text-xs font-bold flex items-center justify-center gap-1.5"
             >
-              <Upload className="w-4 h-4 text-emerald" />
+              <Upload className="w-4 h-4 text-emerald shrink-0" />
               <span>{isImporting ? 'Importing...' : 'Import Backup'}</span>
             </button>
             <input

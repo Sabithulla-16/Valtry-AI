@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   isSetupComplete,
   setupAdmin,
+  registerUser,
   login,
   refreshSession,
   logout,
@@ -26,7 +27,7 @@ authRouter.post('/setup-status', (_req, res) => {
   });
 });
 
-authRouter.post('/setup', requireFields(['username', 'password', 'setupSecret']), async (req, res, next) => {
+authRouter.post('/setup', requireFields(['username', 'password']), async (req, res, next) => {
   try {
     const result = await setupAdmin({
       username: req.body.username,
@@ -38,7 +39,25 @@ authRouter.post('/setup', requireFields(['username', 'password', 'setupSecret'])
     res.status(201).json({
       success: true,
       data: result,
-      message: 'Administrator account created successfully'
+      message: 'Account created successfully'
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+authRouter.post('/register', loginLimiter, requireFields(['username', 'password']), async (req, res, next) => {
+  try {
+    const result = await registerUser({
+      username: req.body.username,
+      password: req.body.password,
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent')
+    });
+    res.status(201).json({
+      success: true,
+      data: result,
+      message: 'Account created successfully'
     });
   } catch (error) {
     next(error);

@@ -44,9 +44,9 @@ export default function ConfirmModal({
     : 'bg-amber-500/15 border-amber-500/30 text-amber-400';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-black/75 backdrop-blur-md animate-fade-in">
       <div 
-        className="max-w-md w-full p-6 sm:p-7 relative rounded-3xl border border-slate-700/80 shadow-2xl animate-scale-up" 
+        className="w-full max-w-md my-auto p-5 sm:p-7 relative rounded-3xl border border-slate-700/80 shadow-2xl animate-scale-up max-h-[90vh] overflow-y-auto" 
         style={{ 
           backgroundColor: 'var(--bg-surface)',
           boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.1)'
@@ -70,15 +70,15 @@ export default function ConfirmModal({
             {title}
           </h3>
 
-          <p className="text-xs sm:text-sm text-secondary mb-6 leading-relaxed max-w-sm" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-xs sm:text-sm text-secondary mb-6 leading-relaxed max-w-sm break-words" style={{ color: 'var(--text-secondary)' }}>
             {message}
           </p>
 
-          <div className="grid grid-cols-2 gap-3 w-full">
+          <div className="flex flex-col-reverse sm:grid sm:grid-cols-2 gap-2.5 sm:gap-3 w-full">
             <button
               type="button"
               onClick={onClose}
-              className="clay-btn-base btn-size-md clay-btn-secondary text-xs sm:text-sm font-semibold justify-center"
+              className="clay-btn-base btn-size-md clay-btn-secondary w-full text-xs sm:text-sm font-semibold justify-center whitespace-normal text-center"
             >
               {cancelText}
             </button>
@@ -88,7 +88,7 @@ export default function ConfirmModal({
                 if (onConfirm) onConfirm();
                 onClose();
               }}
-              className={`clay-btn-base btn-size-md text-xs sm:text-sm font-bold justify-center ${
+              className={`clay-btn-base btn-size-md w-full text-xs sm:text-sm font-bold justify-center whitespace-normal text-center ${
                 danger ? 'clay-btn-danger' : 'clay-btn-primary'
               }`}
             >

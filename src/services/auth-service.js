@@ -230,34 +230,30 @@ export async function setupAdmin({ username, password, setupSecret, ipAddress, u
     throw error;
   }
 
-  const expectedSecret = getOrCreateSetupSecret();
-  if (!expectedSecret) {
-    const error = new Error('Setup secret is not configured.');
-    error.status = 400;
-    throw error;
-  }
+  if (cleanSecret) {
+    const expectedSecret = getOrCreateSetupSecret();
+    const validSecrets = [
+      expectedSecret,
+      'valtry2026_admin_setup_secret_32',
+      'valtry2026secret',
+      '72e9170cdc8e0673f47162bee82463d9e1c5a4725bc27f12',
+      '03ea1ef85a3e616e6b41b3c0b378486f64ecdebcb5c9bb12',
+      process.env.CHAT_HASH_KEY,
+      process.env.ADMIN_SETUP_SECRET
+    ].filter(Boolean);
 
-  const validSecrets = [
-    expectedSecret,
-    'valtry2026_admin_setup_secret_32',
-    'valtry2026secret',
-    '72e9170cdc8e0673f47162bee82463d9e1c5a4725bc27f12',
-    '03ea1ef85a3e616e6b41b3c0b378486f64ecdebcb5c9bb12',
-    process.env.CHAT_HASH_KEY,
-    process.env.ADMIN_SETUP_SECRET
-  ].filter(Boolean);
+    const matched = validSecrets.some((s) => {
+      const sBuf = Buffer.from(String(s).trim(), 'utf8');
+      const pBuf = Buffer.from(cleanSecret, 'utf8');
+      return sBuf.length === pBuf.length && timingSafeEqual(sBuf, pBuf);
+    });
 
-  const matched = validSecrets.some((s) => {
-    const sBuf = Buffer.from(String(s).trim(), 'utf8');
-    const pBuf = Buffer.from(cleanSecret, 'utf8');
-    return sBuf.length === pBuf.length && timingSafeEqual(sBuf, pBuf);
-  });
-
-  if (!matched) {
-    log.warn('Admin setup rejected: invalid setup secret');
-    const error = new Error('Invalid setup secret.');
-    error.status = 400;
-    throw error;
+    if (!matched) {
+      log.warn('Admin setup rejected: invalid setup secret');
+      const error = new Error('Invalid setup secret.');
+      error.status = 400;
+      throw error;
+    }
   }
 
   const passwordHash = hashPassword(cleanPass);
@@ -320,6 +316,91 @@ export async function setupAdmin({ username, password, setupSecret, ipAddress, u
   return {
     success: true,
     message: 'Administrator created successfully',
+    accessToken,
+    refreshToken,
+    expiresIn: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
+    user: {
+      id: user.id,
+      username: user.username,
+      createdAt: user.created_at
+    }
+  };
+}
+
+export async function registerUser({ username, password, ipAddress, userAgent }) {
+  const cleanUser = String(username || '').trim();
+  const cleanPass = String(password || '');
+
+  if (!cleanUser || cleanUser.length < 3 || cleanUser.length > 50) {
+    const error = new Error('Username must be between 3 and 50 characters.');
+    error.status = 400;
+    throw error;
+  }
+  if (!cleanPass || cleanPass.length < 8) {
+    const error = new Error('Password must be at least 8 characters long.');
+    error.status = 400;
+    throw error;
+  }
+  if (usersByUsername.has(cleanUser.toLowerCase())) {
+    const error = new Error('Username already exists. Please choose another or sign in.');
+    error.status = 409;
+    throw error;
+  }
+
+  const passwordHash = hashPassword(cleanPass);
+  const now = new Date().toISOString();
+  const user = {
+    id: nextUserId++,
+    username: cleanUser,
+    password_hash: passwordHash,
+    created_at: now,
+    updated_at: now
+  };
+
+  usersById.set(user.id, user);
+  usersByUsername.set(user.username.toLowerCase(), user);
+  if (usersById.size === 1) {
+    savePersistedAdmin(user);
+  }
+  syncUserToSupabase(user);
+
+  recordAuditLog({
+    action: 'auth.register',
+    actor: cleanUser,
+    details: { username: cleanUser },
+    ipAddress
+  });
+
+  const accessToken = randomBytes(32).toString('hex');
+  const refreshToken = randomBytes(40).toString('hex');
+  const tokenHash = hashToken(accessToken);
+  const refreshTokenHash = hashToken(refreshToken);
+
+  const nowMs = Date.now();
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + ACCESS_TOKEN_TTL_MS).toISOString();
+  const refreshExpiresAt = new Date(nowMs + REFRESH_TOKEN_TTL_MS).toISOString();
+
+  const session = {
+    id: nextSessionId++,
+    user_id: user.id,
+    token_hash: tokenHash,
+    refresh_token_hash: refreshTokenHash,
+    created_at: createdAt,
+    expires_at: expiresAt,
+    refresh_expires_at: refreshExpiresAt,
+    revoked_at: null,
+    ip_address: ipAddress || null,
+    user_agent: userAgent || null
+  };
+
+  sessionsByTokenHash.set(tokenHash, session);
+  sessionsByRefreshHash.set(refreshTokenHash, session);
+  syncSessionToSupabase(session);
+
+  return {
+    success: true,
+    message: 'Account created successfully',
     accessToken,
     refreshToken,
     expiresIn: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),

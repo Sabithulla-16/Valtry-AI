@@ -174,7 +174,9 @@ code, pre, .font-mono {
   border-radius: 9999px; /* M3 Pill shape */
   cursor: pointer;
   user-select: none;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
   outline: none;
   transition: transform 0.12s ease, box-shadow 0.15s ease, background-color 0.15s ease, filter 0.15s ease;
 }
