@@ -7,9 +7,16 @@ import {
   Clock, 
   X, 
   Bot, 
-  User 
+  User,
+  Download,
+  Upload,
+  AlertTriangle,
+  ShieldCheck,
+  Key
 } from 'lucide-react';
-import { api } from '../../api';
+import { db, getHandshakePayload } from '../../db';
+import { safeDecryptString, exportVault, importVault } from '../../vault';
+import { emitHandshake } from '../../socket';
 
 export default function ConversationsTab({ onShowToast, onConfirm }) {
   const [conversations, setConversations] = useState([]);
@@ -18,16 +25,65 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
   const [selectedConvo, setSelectedConvo] = useState(null);
   const [messages, setMessages] = useState([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+
+  const fileInputRef = useRef(null);
   const activeReqId = useRef(0);
 
   const fetchConversations = async () => {
     try {
       setLoading(true);
-      const res = await api('/conversations?limit=50');
-      const raw = res.data?.items || res.data || [];
-      setConversations(Array.isArray(raw) ? raw : []);
+      const [allContacts, allMessages] = await Promise.all([
+        db.contacts.toArray(),
+        db.messages.toArray()
+      ]);
+
+      // Group messages by chatHash
+      const statsByHash = new Map();
+      for (const m of allMessages) {
+        if (!m.chatHash) continue;
+        const current = statsByHash.get(m.chatHash) || { count: 0, lastTs: 0 };
+        current.count += 1;
+        if (m.ts > current.lastTs) current.lastTs = m.ts;
+        statsByHash.set(m.chatHash, current);
+      }
+
+      // Merge contacts and chatHashes
+      const convoMap = new Map();
+
+      // Add all known contacts
+      for (const c of allContacts) {
+        const stats = statsByHash.get(c.chatHash) || { count: 0, lastTs: 0 };
+        convoMap.set(c.chatHash, {
+          chatHash: c.chatHash,
+          pushName: c.jid ? c.jid.replace('@s.whatsapp.net', '') : `Contact ${c.chatHash.slice(0, 8)}`,
+          phoneNumber: c.jid || c.chatHash,
+          messageCount: stats.count,
+          lastMessageAt: stats.lastTs || Date.now(),
+          state: c.state
+        });
+      }
+
+      // Add any chats that have messages but weren't in contacts
+      for (const [hash, stats] of statsByHash.entries()) {
+        if (!convoMap.has(hash)) {
+          convoMap.set(hash, {
+            chatHash: hash,
+            pushName: `Chat ${hash.slice(0, 8)}`,
+            phoneNumber: hash,
+            messageCount: stats.count,
+            lastMessageAt: stats.lastTs || Date.now(),
+            state: 'approved'
+          });
+        }
+      }
+
+      const list = Array.from(convoMap.values()).sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+      setConversations(list);
     } catch (err) {
-      console.warn('Failed to load conversations:', err);
+      console.warn('Failed to load conversations from Dexie:', err);
+      if (onShowToast) onShowToast(err.message || 'Failed to read client vault', 'error');
     } finally {
       setLoading(false);
     }
@@ -40,17 +96,34 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
   const handleSelectConversation = async (convo) => {
     setSelectedConvo(convo);
     setMessages([]);
-    const convoId = convo.conversationId || convo.conversation_id;
+    const chatHash = convo.chatHash;
     const reqId = ++activeReqId.current;
+
     try {
       setMessagesLoading(true);
-      const res = await api(`/conversations/${encodeURIComponent(convoId)}/messages`);
+      const encryptedList = await db.messages.where('chatHash').equals(chatHash).sortBy('ts');
       if (reqId !== activeReqId.current) return;
-      const rawMsgs = res.data?.messages || res.data || [];
-      setMessages(Array.isArray(rawMsgs) ? rawMsgs : []);
+
+      const decrypted = [];
+      for (const m of encryptedList) {
+        const res = await safeDecryptString(m.ciphertext, m.iv);
+        decrypted.push({
+          id: m.id,
+          role: m.role || 'user',
+          content: res.text,
+          model: m.model,
+          ts: m.ts,
+          hasError: Boolean(res.error),
+          errorMessage: res.error
+        });
+      }
+
+      if (reqId === activeReqId.current) {
+        setMessages(decrypted);
+      }
     } catch (err) {
       if (reqId !== activeReqId.current) return;
-      onShowToast(err.message || 'Failed to decrypt messages', 'error');
+      if (onShowToast) onShowToast(err.message || 'Failed to decrypt messages', 'error');
     } finally {
       if (reqId === activeReqId.current) {
         setMessagesLoading(false);
@@ -58,24 +131,24 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
     }
   };
 
-  const handleReset = (id) => {
+  const handleReset = (chatHash) => {
     const executeReset = async () => {
       try {
-        await api(`/conversations/${encodeURIComponent(id)}/reset`, { method: 'POST' });
-        onShowToast('Conversation memory cleared', 'success');
-        if ((selectedConvo?.conversationId || selectedConvo?.conversation_id) === id) {
+        await db.messages.where('chatHash').equals(chatHash).delete();
+        if (onShowToast) onShowToast('Conversation memory cleared from client vault', 'success');
+        if (selectedConvo?.chatHash === chatHash) {
           setMessages([]);
         }
         fetchConversations();
       } catch (err) {
-        onShowToast(err.message || 'Failed to reset memory', 'error');
+        if (onShowToast) onShowToast(err.message || 'Failed to reset memory', 'error');
       }
     };
 
     if (onConfirm) {
       onConfirm({
         title: 'Clear Conversation Memory',
-        message: 'Clear encrypted memory for this conversation? Context will be cleared for this user.',
+        message: 'Clear encrypted memory for this conversation? Context will be purged from client vault.',
         confirmText: 'Clear Memory',
         danger: true,
         icon: 'reset',
@@ -86,25 +159,29 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
     }
   };
 
-  const handleDelete = (id) => {
+  const handleDelete = (chatHash) => {
     const executeDelete = async () => {
       try {
-        await api(`/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        onShowToast('Conversation deleted', 'success');
-        if ((selectedConvo?.conversationId || selectedConvo?.conversation_id) === id) {
+        await db.messages.where('chatHash').equals(chatHash).delete();
+        await db.contacts.delete(chatHash);
+        const payload = await getHandshakePayload();
+        emitHandshake(payload);
+
+        if (onShowToast) onShowToast('Conversation deleted from client vault', 'success');
+        if (selectedConvo?.chatHash === chatHash) {
           setSelectedConvo(null);
           setMessages([]);
         }
         fetchConversations();
       } catch (err) {
-        onShowToast(err.message || 'Failed to delete', 'error');
+        if (onShowToast) onShowToast(err.message || 'Failed to delete', 'error');
       }
     };
 
     if (onConfirm) {
       onConfirm({
         title: 'Delete Conversation Vault',
-        message: 'Permanently delete this entire conversation vault and remove all stored threads?',
+        message: 'Permanently delete this entire conversation vault and remove all stored threads from local storage?',
         confirmText: 'Delete Vault',
         danger: true,
         icon: 'trash',
@@ -115,46 +192,133 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
     }
   };
 
+  const handleExportVault = async () => {
+    try {
+      setIsExporting(true);
+      const backupJson = await exportVault();
+      const blob = new Blob([backupJson], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const filename = `valtry-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      if (onShowToast) onShowToast('Encrypted client vault exported successfully', 'success');
+    } catch (err) {
+      if (onShowToast) onShowToast(err.message || 'Failed to export vault', 'error');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleImportFileSelected = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      setIsImporting(true);
+      const text = await file.text();
+      const res = await importVault(text);
+      const payload = await getHandshakePayload();
+      emitHandshake(payload);
+
+      if (onShowToast) {
+        onShowToast(`Vault restored: ${res.messagesRestored} messages, ${res.contactsRestored} contacts`, 'success');
+      }
+      setSelectedConvo(null);
+      setMessages([]);
+      await fetchConversations();
+    } catch (err) {
+      if (onShowToast) onShowToast(err.message || 'Failed to restore vault backup', 'error');
+    } finally {
+      setIsImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
   const filtered = (Array.isArray(conversations) ? conversations : []).filter(c => {
-    const name = c.pushName || c.contact_name || '';
-    const phone = c.phoneNumber || c.contact_phone || '';
-    const id = c.conversationId || c.conversation_id || '';
+    const name = c.pushName || '';
+    const phone = c.phoneNumber || '';
+    const hash = c.chatHash || '';
     return name.toLowerCase().includes(search.toLowerCase()) ||
            phone.toLowerCase().includes(search.toLowerCase()) ||
-           id.toLowerCase().includes(search.toLowerCase());
+           hash.toLowerCase().includes(search.toLowerCase());
   });
 
   return (
     <div className="space-y-6">
       
-      {/* Search & Header */}
-      <div className="clay-card p-6 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+      {/* Search & Header with Vault Export/Import Actions */}
+      <div className="clay-card p-6 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>Encrypted Memory Store</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>Encrypted Client Vault</h2>
+            <span className="clay-badge clay-badge-success text-[10px] flex items-center gap-1">
+              <ShieldCheck className="w-3 h-3" />
+              WebCrypto AES-256-GCM
+            </span>
+          </div>
           <p className="text-xs sm:text-sm text-secondary mt-1" style={{ color: 'var(--text-secondary)' }}>
-            All multi-turn conversations are encrypted at rest with AES-256-GCM and pseudonymous HMAC-SHA-256 identifiers.
+            All messages are encrypted client-side in IndexedDB with zero server persistence. Export your backup to restore across browsers.
           </p>
         </div>
         
-        {/* Polished Inset Clay Search Bar */}
-        <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-secondary pointer-events-none" style={{ color: 'var(--text-secondary)' }} />
+        {/* Controls: Search + Export/Import */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          {/* Search */}
+          <div className="relative w-full sm:w-60">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-secondary pointer-events-none" style={{ color: 'var(--text-secondary)' }} />
+            <input
+              type="text"
+              placeholder="Search conversations..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="clay-input clay-search-input text-xs sm:text-sm font-medium"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-secondary hover:text-primary transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Export Vault Button */}
+          <button
+            type="button"
+            onClick={handleExportVault}
+            disabled={isExporting}
+            className="clay-btn-base btn-size-sm clay-btn-secondary text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+            title="Export encrypted vault backup file"
+          >
+            <Download className="w-3.5 h-3.5 text-accent" />
+            <span>{isExporting ? 'Exporting...' : 'Export Vault'}</span>
+          </button>
+
+          {/* Import Vault Button */}
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isImporting}
+            className="clay-btn-base btn-size-sm clay-btn-secondary text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+            title="Import and restore encrypted vault backup file"
+          >
+            <Upload className="w-3.5 h-3.5 text-emerald" />
+            <span>{isImporting ? 'Importing...' : 'Import Vault'}</span>
+          </button>
           <input
-            type="text"
-            placeholder="Search conversations..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="clay-input clay-search-input text-xs sm:text-sm font-medium"
+            type="file"
+            ref={fileInputRef}
+            onChange={handleImportFileSelected}
+            accept=".json,application/json"
+            className="hidden"
           />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-secondary hover:text-primary transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
         </div>
       </div>
 
@@ -165,16 +329,16 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
         <div className="lg:col-span-5 clay-card p-4 sm:p-5 space-y-3 max-h-[620px] overflow-y-auto">
           {filtered.length === 0 ? (
             <p className="text-xs text-secondary text-center py-10" style={{ color: 'var(--text-secondary)' }}>
-              {loading ? 'Loading memory store...' : 'No conversations recorded yet.'}
+              {loading ? 'Loading client vault...' : 'No conversations recorded in local vault.'}
             </p>
           ) : (
             filtered.map((convo) => {
-              const cId = convo.conversationId || convo.conversation_id;
-              const cName = convo.pushName || convo.contact_name || 'Self / Direct Contact';
-              const cPhone = convo.phoneNumber || convo.contact_phone || cId;
-              const cCount = convo.messageCount || convo.message_count || 0;
-              const cDate = convo.lastMessageAt || convo.last_message_at;
-              const isSelected = (selectedConvo?.conversationId || selectedConvo?.conversation_id) === cId;
+              const cId = convo.chatHash;
+              const cName = convo.pushName;
+              const cPhone = convo.phoneNumber;
+              const cCount = convo.messageCount || 0;
+              const cDate = convo.lastMessageAt;
+              const isSelected = selectedConvo?.chatHash === cId;
               return (
                 <button
                   type="button"
@@ -220,16 +384,16 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
               <div className="flex items-center justify-between pb-4 border-b border-subtle mb-4" style={{ borderColor: 'var(--border-subtle)' }}>
                 <div>
                   <h3 className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-                    {selectedConvo.pushName || selectedConvo.contact_name || 'Direct Conversation'}
+                    {selectedConvo.pushName}
                   </h3>
                   <p className="font-mono text-xs text-secondary" style={{ color: 'var(--text-secondary)' }}>
-                    {selectedConvo.phoneNumber || selectedConvo.contact_phone || selectedConvo.conversationId || selectedConvo.conversation_id}
+                    {selectedConvo.phoneNumber}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleReset(selectedConvo.conversationId || selectedConvo.conversation_id)}
+                    onClick={() => handleReset(selectedConvo.chatHash)}
                     className="clay-btn-base btn-size-sm clay-btn-secondary text-xs flex items-center gap-1"
                     title="Reset Memory"
                   >
@@ -238,7 +402,7 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDelete(selectedConvo.conversationId || selectedConvo.conversation_id)}
+                    onClick={() => handleDelete(selectedConvo.chatHash)}
                     className="clay-btn-base btn-size-sm clay-btn-danger text-xs flex items-center gap-1"
                     title="Delete Conversation"
                   >
@@ -248,15 +412,30 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
                 </div>
               </div>
 
-              {/* Messages Container with Clay Bubbles */}
+              {/* Messages Container with Decrypted Clay Bubbles */}
               <div className="space-y-3.5 max-h-[440px] overflow-y-auto pr-2">
                 {messagesLoading ? (
-                  <p className="text-xs text-secondary text-center py-10 font-medium">Decrypting conversation transcript...</p>
+                  <p className="text-xs text-secondary text-center py-10 font-medium">Decrypting client vault transcript...</p>
                 ) : messages.length === 0 ? (
-                  <p className="text-xs text-secondary text-center py-10 font-medium">No turns recorded in memory vault.</p>
+                  <p className="text-xs text-secondary text-center py-10 font-medium">No turns recorded in client vault.</p>
                 ) : (
                   messages.map((m, idx) => {
                     const isUser = m.role === 'user';
+
+                    // Decryption failure case
+                    if (m.hasError) {
+                      return (
+                        <div key={idx} className="p-3.5 rounded-2xl border border-red-500/30 bg-red-500/10 text-red-500 text-xs flex items-start gap-2.5">
+                          <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-red-500" />
+                          <div>
+                            <p className="font-bold">Decryption Failed</p>
+                            <p className="mt-0.5 opacity-90">{m.content}</p>
+                            {m.errorMessage && <p className="font-mono text-[10px] mt-1 opacity-75">Detail: {m.errorMessage}</p>}
+                          </div>
+                        </div>
+                      );
+                    }
+
                     return (
                       <div
                         key={idx}
@@ -278,9 +457,16 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
                             color: 'var(--text-primary)'
                           }}
                         >
-                          <p className="text-[10px] font-bold text-secondary uppercase mb-1" style={{ color: 'var(--text-secondary)' }}>
-                            {isUser ? 'User' : 'Valtry AI'}
-                          </p>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <p className="text-[10px] font-bold text-secondary uppercase" style={{ color: 'var(--text-secondary)' }}>
+                              {isUser ? 'User' : 'Valtry AI'}
+                            </p>
+                            {m.model && (
+                              <span className="font-mono text-[9px] px-1.5 py-0.5 rounded-md bg-accent/10 text-accent font-medium">
+                                {m.model}
+                              </span>
+                            )}
+                          </div>
                           <p className="font-medium">{m.content}</p>
                         </div>
                         {isUser && (

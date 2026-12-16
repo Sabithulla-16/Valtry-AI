@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   MessageSquare, 
   QrCode, 
@@ -7,12 +7,42 @@ import {
   Trash2, 
   ShieldCheck, 
   CheckCircle2, 
-  RefreshCw
+  RefreshCw,
+  AlertTriangle,
+  Flame
 } from 'lucide-react';
 import { api } from '../../api';
+import { getSetting, setSetting } from '../../db';
 
 export default function WhatsAppTab({ waStatus, qrData, onRefreshStatus, onShowToast, onConfirm }) {
   const [actionLoading, setActionLoading] = useState('');
+  const [burnerAcknowledged, setBurnerAcknowledged] = useState(false);
+  const [ackChecked, setAckChecked] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    const checkAck = async () => {
+      try {
+        const acknowledged = await getSetting('burner_number_acknowledged', false);
+        if (mounted) setBurnerAcknowledged(Boolean(acknowledged));
+      } catch (err) {
+        console.warn('Could not read burner acknowledgment setting:', err);
+      }
+    };
+    checkAck();
+    return () => { mounted = false; };
+  }, []);
+
+  const handleAcknowledge = async () => {
+    if (!ackChecked) return;
+    try {
+      await setSetting('burner_number_acknowledged', true);
+      setBurnerAcknowledged(true);
+      onShowToast('Burner-number policy acknowledged. QR pairing unlocked.', 'info');
+    } catch (err) {
+      onShowToast(err.message || 'Failed to save acknowledgment', 'error');
+    }
+  };
 
   const handleConnect = async () => {
     try {
@@ -183,6 +213,48 @@ export default function WhatsAppTab({ waStatus, qrData, onRefreshStatus, onShowT
                    }}>
                 {waStatus?.account?.phone || 'Linked & Online'}
               </div>
+            </div>
+          ) : !burnerAcknowledged ? (
+            <div className="space-y-4 py-3 text-left">
+              <div className="flex items-center gap-2.5 pb-2 border-b border-subtle" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 bg-amber-500/10 text-amber">
+                  <Flame className="w-5 h-5 text-amber" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                    Burner Number Policy & Risk Notice
+                  </h4>
+                  <p className="text-[11px] text-secondary" style={{ color: 'var(--text-secondary)' }}>
+                    Mandatory acknowledgment required before pairing QR is unlocked
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs text-secondary leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                Valtry operates as a self-hosted blind relay connecting through an unofficial WhatsApp protocol implementation (Baileys). Meta continuously monitors and restricts numbers exhibiting automated patterns.
+              </p>
+
+              {/* Exact user requirement statement checkbox */}
+              <label className="flex items-start gap-3 p-3.5 rounded-xl border border-amber/30 bg-amber-500/10 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ackChecked}
+                  onChange={(e) => setAckChecked(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded text-accent cursor-pointer flex-shrink-0"
+                />
+                <span className="text-xs font-semibold leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                  I understand this app connects via an unofficial WhatsApp client, that my number could be restricted or banned by WhatsApp at any time, and that I should only connect a number I am willing to lose.
+                </span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!ackChecked}
+                onClick={handleAcknowledge}
+                className="clay-btn-base btn-size-md clay-btn-primary text-xs w-full disabled:opacity-40 disabled:cursor-not-allowed font-bold"
+              >
+                Acknowledge & Unlock QR Pairing
+              </button>
             </div>
           ) : qrData?.dataUrl ? (
             <div className="space-y-4">

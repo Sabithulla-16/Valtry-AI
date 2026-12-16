@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { initializeDatabase, closeDatabase } from '../src/database/database.js';
 import { initializeRuntimeConfig } from '../src/services/runtime-config-service.js';
 import {
   getWhatsAppStatus,
@@ -10,8 +9,6 @@ import {
 
 console.log('Testing WhatsApp Lifecycle Service...');
 
-closeDatabase();
-await initializeDatabase(':memory:');
 initializeRuntimeConfig();
 
 // 1. Initial status
@@ -28,5 +25,4 @@ const discRes = await disconnectWhatsAppClient();
 assert.equal(discRes.status, 'DISCONNECTED');
 assert.equal(discRes.connected, false);
 
-closeDatabase();
 console.log('PASS: WhatsApp lifecycle test completed successfully.');

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Key, 
   RotateCcw, 
@@ -8,9 +8,15 @@ import {
   Bot, 
   Image as ImageIcon,
   Eye,
-  EyeOff
+  EyeOff,
+  Download,
+  Upload,
+  HardDrive
 } from 'lucide-react';
 import { api } from '../../api';
+import { exportVault, importVault } from '../../vault';
+import { getHandshakePayload } from '../../db';
+import { emitHandshake } from '../../socket';
 
 export default function SettingsTab({ onShowToast, onConfirm }) {
   const [config, setConfig] = useState(null);
@@ -19,6 +25,9 @@ export default function SettingsTab({ onShowToast, onConfirm }) {
   const [testingGroq, setTestingGroq] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const fileInputRef = useRef(null);
 
   const [loadError, setLoadError] = useState(null);
 
@@ -321,7 +330,89 @@ export default function SettingsTab({ onShowToast, onConfirm }) {
         </div>
       </div>
 
-      {/* 3. Danger Zone (Balanced Material Card) */}
+      {/* 3. Encrypted Client Vault Backup & Recovery */}
+      <div className="clay-card p-5 sm:p-7">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-subtle" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl flex items-center justify-center bg-accent-subtle" style={{ backgroundColor: 'var(--accent-subtle)' }}>
+              <HardDrive className="w-5 h-5 text-accent" style={{ color: 'var(--accent)' }} />
+            </div>
+            <div>
+              <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>Encrypted Client Vault Backup</h3>
+              <p className="text-xs text-secondary mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                Export an encrypted offline backup or restore history into a new browser profile.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={isExporting}
+              onClick={async () => {
+                try {
+                  setIsExporting(true);
+                  const backupJson = await exportVault();
+                  const blob = new Blob([backupJson], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `valtry-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                  document.body.appendChild(a);
+                  a.click();
+                  document.body.removeChild(a);
+                  URL.revokeObjectURL(url);
+                  onShowToast('Encrypted vault backup exported', 'success');
+                } catch (err) {
+                  onShowToast(err.message || 'Export failed', 'error');
+                } finally {
+                  setIsExporting(false);
+                }
+              }}
+              className="clay-btn-base btn-size-md clay-btn-primary text-xs font-bold flex items-center gap-1.5"
+            >
+              <Download className="w-4 h-4" />
+              <span>{isExporting ? 'Exporting...' : 'Export Encrypted Backup'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={() => fileInputRef.current?.click()}
+              className="clay-btn-base btn-size-md clay-btn-secondary text-xs font-bold flex items-center gap-1.5"
+            >
+              <Upload className="w-4 h-4 text-emerald" />
+              <span>{isImporting ? 'Importing...' : 'Import Backup'}</span>
+            </button>
+            <input
+              type="file"
+              ref={fileInputRef}
+              accept=".json,application/json"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                try {
+                  setIsImporting(true);
+                  const text = await file.text();
+                  const res = await importVault(text);
+                  const payload = await getHandshakePayload();
+                  emitHandshake(payload);
+                  onShowToast(`Vault restored: ${res.messagesRestored} messages restored`, 'success');
+                } catch (err) {
+                  onShowToast(err.message || 'Restore failed', 'error');
+                } finally {
+                  setIsImporting(false);
+                  if (fileInputRef.current) fileInputRef.current.value = '';
+                }
+              }}
+            />
+          </div>
+        </div>
+        <p className="text-[11px] text-tertiary mt-3 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+          Note: Valtry never persists conversation messages, keys, or contact histories on the server. Your exported vault file is the sole recovery mechanism across device formats or browser storage clears.
+        </p>
+      </div>
+
+      {/* 4. Danger Zone (Balanced Material Card) */}
       <div className="clay-card p-5 sm:p-7 border-rose" style={{ borderColor: 'var(--rose-border)' }}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>

@@ -5,8 +5,8 @@ export function errorHandler(err, req, res, _next) {
     ? 'An unexpected error occurred'
     : (err.message || 'Operation failed');
 
-  if (status >= 500) {
-    console.error(`[API Error] ${req.method} ${req.originalUrl}:`, err.stack || err.message);
+  if (status >= 400) {
+    console.error(`[API Error ${status}] ${req.method} ${req.originalUrl}:`, err.message || err);
   }
 
   res.status(status).json({

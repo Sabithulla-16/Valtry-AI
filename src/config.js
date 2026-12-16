@@ -66,7 +66,15 @@ export const config = {
   memoryIdentityHmacKey: process.env.MEMORY_ID_HMAC_KEY || '',
   allowedChatIdsAreHashed: parseBoolean(process.env.ALLOWED_CHAT_IDS_HASHED, false, 'ALLOWED_CHAT_IDS_HASHED'),
   maxHistoryMessages: Number.parseInt(process.env.MAX_HISTORY_MESSAGES || '12', 10),
-  systemPrompt: process.env.AI_SYSTEM_PROMPT?.trim() || defaultSystemPrompt
+  systemPrompt: process.env.AI_SYSTEM_PROMPT?.trim() || defaultSystemPrompt,
+  corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || '*')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean),
+  supabaseUrl: (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, ''),
+  supabaseServiceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || '').trim(),
+  supabaseAnonKey: (process.env.SUPABASE_ANON_KEY || '').trim(),
+  supabaseStorageBucket: (process.env.SUPABASE_STORAGE_BUCKET || 'valtry-media').trim()
 };
 
 export function validateGroqConfig() {

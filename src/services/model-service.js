@@ -1,7 +1,6 @@
 import { getAiConfig, updateCategoryConfig, getProviderCredentials } from './runtime-config-service.js';
 import { getTextModelChain, getVisionModel } from '../model-registry.js';
 import { getModelHealthSnapshot } from '../model-health.js';
-import { emitSocketEvent } from '../realtime/socket-events.js';
 
 export const KNOWN_MODELS = [
   {
@@ -104,11 +103,6 @@ export function updateModelConfiguration({ textPrimaryModel, textFallbackModels,
   if (visionModel) updates.visionModel = visionModel;
 
   const updatedAi = updateCategoryConfig('ai', updates, { actor, ipAddress });
-  emitSocketEvent('model.status.updated', {
-    primaryTextModel: updatedAi.textPrimaryModel,
-    textFallbackModels: updatedAi.textFallbackModels,
-    visionModel: updatedAi.visionModel
-  });
   return updatedAi;
 }
 

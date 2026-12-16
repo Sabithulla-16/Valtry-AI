@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Users
 } from 'lucide-react';
-import { api } from '../../api';
+import { db } from '../../db';
 
 export default function OverviewTab({ onSwitchTab, waStatus, modelRouting, onShowToast }) {
   const [metrics, setMetrics] = useState({
@@ -28,27 +28,24 @@ export default function OverviewTab({ onSwitchTab, waStatus, modelRouting, onSho
   const fetchOverviewData = async () => {
     try {
       setLoading(true);
-      const [activityRes, summaryRes] = await Promise.all([
-        api('/dashboard/activity').catch(() => ({ data: [] })),
-        api('/dashboard/summary').catch(() => ({ data: {} }))
+      const [messages, approvedCount] = await Promise.all([
+        db.messages.toArray().catch(() => []),
+        db.contacts.where('state').equals('approved').count().catch(() => 0)
       ]);
 
-      const rawLogs = activityRes.data?.items || activityRes.data || [];
-      const logs = Array.isArray(rawLogs) ? rawLogs : [];
-      setRecentLogs(logs.slice(0, 8));
-
-      const summary = summaryRes.data || {};
-      setSummaryData(summary);
+      const incomingCount = messages.filter((m) => m.role === 'user').length;
+      const aiCount = messages.filter((m) => m.role === 'assistant').length;
+      const uniqueChats = new Set(messages.map((m) => m.chatHash).filter(Boolean));
 
       setMetrics({
-        totalIncoming: summary.metrics?.messagesProcessed || 0,
-        aiSuccess: summary.metrics?.aiSuccesses || 0,
-        fallbacksUsed: summary.metrics?.fallbacksUsed || 0,
-        activeConversations: summary.conversations?.totalConversations || 0,
-        approvedContacts: summary.contacts?.approved || 0
+        totalIncoming: incomingCount,
+        aiSuccess: aiCount,
+        fallbacksUsed: 0,
+        activeConversations: uniqueChats.size,
+        approvedContacts: approvedCount
       });
     } catch (err) {
-      console.warn('Overview fetch error:', err);
+      console.warn('Overview Dexie read error:', err);
     } finally {
       setLoading(false);
     }

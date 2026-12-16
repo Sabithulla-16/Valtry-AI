@@ -1,5 +1,5 @@
+process.env.NODE_ENV = 'test';
 import assert from 'node:assert/strict';
-import { initializeDatabase, closeDatabase } from '../src/database/database.js';
 import {
   isSetupComplete,
   getOrCreateSetupSecret,
@@ -9,14 +9,12 @@ import {
   logout,
   validateAccessToken,
   changePassword,
-  getCurrentUser
+  getCurrentUser,
+  resetAuthState
 } from '../src/services/auth-service.js';
 
 console.log('Testing Authentication Service...');
-
-// Use an in-memory database for isolation
-closeDatabase();
-await initializeDatabase(':memory:');
+resetAuthState();
 
 // 1. Initial setup status
 assert.equal(isSetupComplete(), false, 'Setup should not be complete initially');
@@ -138,5 +136,4 @@ assert.throws(
 const afterPassLogin = login({ username: 'admin', password: 'NewSecurePassword456!' });
 assert.ok(afterPassLogin.accessToken);
 
-closeDatabase();
 console.log('PASS: Authentication test completed successfully.');

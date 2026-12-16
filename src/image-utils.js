@@ -23,3 +23,10 @@ export function encodeImageAsDataUrl(buffer) {
     dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`
   };
 }
+
+export function sanitizeMemoryContent(value) {
+  return String(value ?? '').replace(
+    /data:image\/(?:jpeg|jpg|png|webp|gif|bmp|tiff);base64,[A-Za-z0-9+/=\r\n]+/gi,
+    '[image data omitted]'
+  );
+}

@@ -2,26 +2,46 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   downloadMediaMessage,
-  useMultiFileAuthState
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion
 } from '@whiskeysockets/baileys';
+import {
+  generateFingerprint,
+  applyFingerprint,
+  wrapSocket
+} from 'baileys-antiban';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { mkdir, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { config as envConfig } from '../config.js';
 import { encodeImageAsDataUrl } from '../image-utils.js';
-import { getHashedChatId, normalizeJid, shouldProcessWhatsAppUpsert } from '../message-filter.js';
-import { replyInConversation, resetConversation } from '../conversation-service.js';
+import { normalizeJid } from '../message-filter.js';
+import { extractPhoneNumberFromJid } from './contact-service.js';
+import { getWhatsAppConfig } from './runtime-config-service.js';
+import { emitQr, emitStatus, emitMessage, emitPending, emitError, emitHealth } from '../realtime/socket-events.js';
 import {
-  checkContactAuthorization,
-  extractPhoneNumberFromJid
-} from './contact-service.js';
-import { getWhatsAppConfig, getAiConfig } from './runtime-config-service.js';
-import { emitSocketEvent } from '../realtime/socket-events.js';
-import { recordAuditLog, recordMetric } from './audit-service.js';
+  computeChatHash,
+  isWhitelisted,
+  isBlocked,
+  registerChat,
+  getFirewallSettings
+} from './firewall-service.js';
+import { isCommand, handleSelfChatCommand } from './command-handler.js';
+import { isSupabaseEnabled, uploadMediaToSupabase } from '../supabase.js';
+import { useSupabaseAuthState, clearSupabaseAuthState } from './whatsapp-auth-supabase.js';
+import {
+  upsertContactInSupabase,
+  saveMessageToSupabase,
+  savePendingToSupabase
+} from './supabase-store.js';
+import { getConnectedSocketCount } from '../realtime/socket-server.js';
+import { routeAI } from '../model-router.js';
+import { getAiConfig } from './runtime-config-service.js';
 
 let activeSocket = null;
 let reconnectTimer = null;
+let healthInterval = null;
 let stopping = false;
 let sessionConnectedAtMs = 0;
 let connectionGeneration = 0;
@@ -30,9 +50,89 @@ let logoutPromise = null;
 let connectionState = 'DISCONNECTED'; // DISCONNECTED | CONNECTING | CONNECTED | DISCONNECTING | LOGGING_OUT
 let currentQr = null; // { qr, expiresAt }
 let linkedAccount = null; // { jid, name, phone }
+let isAutoPaused = false;
+let autoPauseReason = null;
 const processedMessageIds = new Set();
 const botSentMessageIds = new Set();
 const mediaLogger = pino({ level: 'silent' });
+
+/**
+ * Startup log clearly listing every active anti-ban module to prevent silent no-ops.
+ */
+export function logActiveAntiBanModules() {
+  const activeModules = [
+    'DeviceFingerprint (randomized appVersion, osVersion, deviceModel per session)',
+    'RateLimiter (adaptive rate limiting with delivery success feedback)',
+    'WarmUp (7-day gradual ramp: Day 1=20, growthFactor=1.8)',
+    'ReplyRatioGuard (minRatio=0.10, blocks sends to unresponsive contacts)',
+    'LegitimacySignalInjector (typoProbability=0.03, readGaps, typingPauses)',
+    'SessionHealthMonitor (badMacThreshold=3 in 60000ms window)',
+    'DeliveryTracker (lowRateThreshold=0.60 double-tick warning)',
+    'BanRecoveryOrchestrator (automated soft/hard ban recovery phases)',
+    'ReplyOnlyEnforcementGuard (strictly prevents autonomous outbound AI initiation)'
+  ];
+
+  console.log('================================================================');
+  console.log('[Anti-Ban] Active Modules:');
+  for (const mod of activeModules) {
+    console.log(`  [+] ${mod}`);
+  }
+  console.log('================================================================');
+}
+
+export function getAutoPauseStatus() {
+  return { isAutoPaused, reason: autoPauseReason };
+}
+
+export function triggerAutoPause(reason) {
+  isAutoPaused = true;
+  autoPauseReason = reason;
+  console.error(`[Anti-Ban CRITICAL] Outbound messaging AUTO-PAUSED: ${reason}`);
+  emitError({
+    code: 'auto_paused',
+    message: `Anti-ban auto-paused outbound sends: ${reason}`
+  });
+}
+
+export function resetAutoPause() {
+  isAutoPaused = false;
+  autoPauseReason = null;
+}
+
+export function collectAndEmitHealth() {
+  if (!activeSocket?.antiban) {
+    emitHealth({
+      disconnectRate: 0,
+      failedRate: 0,
+      deliveryRate: 1.0,
+      warmupDay: 1
+    });
+    return;
+  }
+
+  const stats = activeSocket.antiban.getStats();
+  const uptimeHours = (stats.health?.stats?.uptimeMs || 1) / 3600000;
+  const disconnects = stats.health?.stats?.disconnectsLastHour || 0;
+  const failed = stats.health?.stats?.failedMessagesLastHour || 0;
+
+  // disconnectRate: hourly disconnect rate
+  const disconnectRate = Math.round((disconnects / Math.max(uptimeHours, 1)) * 100) / 100;
+  // failedRate: hourly failed message rate
+  const failedRate = Math.round((failed / Math.max(uptimeHours, 1)) * 100) / 100;
+  // deliveryRate: double-tick confirmation ratio from DeliveryTracker (defaults to 1.0 before sampling)
+  const deliveryRate = stats.deliveryTracker?.deliveryRate !== null && stats.deliveryTracker?.deliveryRate !== undefined
+    ? stats.deliveryTracker.deliveryRate
+    : 1.0;
+  // warmupDay: current warmup day in the 7-day ramp-up
+  const warmupDay = stats.warmUp?.day || 1;
+
+  emitHealth({
+    disconnectRate,
+    failedRate,
+    deliveryRate,
+    warmupDay
+  });
+}
 
 function rememberMessageId(id) {
   if (!id) return false;
@@ -120,28 +220,41 @@ async function sendWhatsAppMessage(sock, chatId, content) {
   }
 }
 
-async function sendNotice(sock, chatId, text, dryRun = false) {
-  if (dryRun) {
-    console.log('[DRY RUN] Would send notice:', text);
-    return;
+export async function sendOutgoingMessage(chatId, text) {
+  if (isAutoPaused) {
+    throw new Error(`Outbound messaging is auto-paused by anti-ban protection: ${autoPauseReason}`);
   }
-  try {
-    return await sendWhatsAppMessage(sock, chatId, { text });
-  } catch (err) {
-    console.error('[WhatsApp] sendNotice failed:', err.message);
+
+  if (!activeSocket) {
+    throw new Error('WhatsApp client is not connected');
   }
+
+  // Anti-Ban Typing Indicator Simulation before every AI reply:
+  // Presence "composing" for a duration proportional to reply length, then "paused", then send.
+  if (typeof activeSocket.sendPresenceUpdate === 'function') {
+    try {
+      await activeSocket.sendPresenceUpdate('composing', chatId);
+      // Duration proportional to text length (~25ms per char, clamped between 800ms and 4000ms)
+      const durationMs = Math.min(Math.max((text?.length || 10) * 25, 800), 4000);
+      await new Promise((resolve) => setTimeout(resolve, durationMs));
+      await activeSocket.sendPresenceUpdate('paused', chatId);
+    } catch (presenceErr) {
+      console.warn('[Anti-Ban] Presence update error:', presenceErr?.message || presenceErr);
+    }
+  }
+
+  return await sendWhatsAppMessage(activeSocket, chatId, { text });
 }
 
 function isUserSelfChat(sock, chatId, message) {
   if (!chatId) return false;
-
-  // Groups can NEVER be a 1-on-1 private self-chat
   if (chatId.endsWith('@g.us')) return false;
 
-  const currentMe = sock?.user || linkedAccount || {};
-  const myId = currentMe.id || currentMe.jid;
-  const myLid = currentMe.lid;
-  const myPhone = extractPhoneNumberFromJid(myId) || currentMe.phone;
+  const credsMe = sock?.authState?.creds?.me || {};
+  const currentMe = sock?.user || credsMe || linkedAccount || {};
+  const myId = currentMe.id || currentMe.jid || credsMe.id;
+  const myLid = currentMe.lid || credsMe.lid;
+  const myPhone = extractPhoneNumberFromJid(myId) || currentMe.phone || extractPhoneNumberFromJid(credsMe.id);
 
   const myJidNormalized = myId ? normalizeJid(myId) : '';
   const myLidNormalized = myLid ? normalizeJid(myLid) : '';
@@ -151,17 +264,11 @@ function isUserSelfChat(sock, chatId, message) {
   const chatPhone = extractPhoneNumberFromJid(chatId);
   const chatUser = normalizedChatId ? normalizedChatId.split('@')[0] : '';
 
-  // 1. Matched by phone number
   if (myPhone && chatPhone && myPhone === chatPhone) return true;
-
-  // 2. Matched by direct normalized JID
   if (myJidNormalized && normalizedChatId === myJidNormalized) return true;
-
-  // 3. Matched by LID (WhatsApp multi-device self-chat identifier)
   if (myLidNormalized && normalizedChatId === myLidNormalized) return true;
   if (myLidUser && chatUser && myLidUser === chatUser) return true;
 
-  // 4. Inspect remoteJidAlt if provided by Baileys
   const alt = message?.key?.remoteJidAlt;
   if (alt && !alt.endsWith('@g.us')) {
     const altNormalized = normalizeJid(alt);
@@ -171,6 +278,15 @@ function isUserSelfChat(sock, chatId, message) {
     if (myJidNormalized && altNormalized === myJidNormalized) return true;
     if (myLidNormalized && altNormalized === myLidNormalized) return true;
     if (myLidUser && altUser && myLidUser === altUser) return true;
+  }
+
+  const participant = message?.key?.participant;
+  if (participant && !participant.endsWith('@g.us')) {
+    const partNormalized = normalizeJid(participant);
+    const partPhone = extractPhoneNumberFromJid(participant);
+    if (myPhone && partPhone && myPhone === partPhone) return true;
+    if (myJidNormalized && partNormalized === myJidNormalized) return true;
+    if (myLidNormalized && partNormalized === myLidNormalized) return true;
   }
 
   return false;
@@ -199,10 +315,33 @@ async function removeQrImage() {
   }
 }
 
+function emitCurrentStatus() {
+  const fw = getFirewallSettings();
+  emitStatus({
+    connected: connectionState === 'CONNECTED',
+    model: fw.model,
+    dryRun: Boolean(fw.dryRun),
+    uptime: Math.floor(process.uptime())
+  });
+}
+
+// ==============================================================================
+// Anti-Ban Reply-Only Enforcement Guard:
+// Ensures the AI assistant is strictly reactive and never initiates conversations.
+// The AI is only invoked in response to an inbound trigger from an approved contact.
+// If no verified inbound trigger from an approved contact exists, no outbound AI message
+// is sent or allowed.
+// ==============================================================================
+export function enforceReplyOnlyGuard(chatHash, isSelfChat = false) {
+  if (isSelfChat) return true;
+  if (!chatHash) return false;
+  return isWhitelisted(chatHash);
+}
+
 async function handleIncomingMessage(sock, message, upsertType) {
   if (!message?.key) return;
 
-  // Ignore messages sent by our bot itself to prevent any loop
+  // Ignore messages sent by our bot itself to prevent loop
   if (botSentMessageIds.has(message.key.id)) return;
   if (rememberMessageId(message.key.id)) return;
 
@@ -210,174 +349,182 @@ async function handleIncomingMessage(sock, message, upsertType) {
   if (!chatId || chatId === 'status@broadcast') return;
   if (chatId.endsWith('@broadcast') || chatId.endsWith('@newsletter')) return;
 
-  // Detect self-chat (administrator messaging their own linked number or LID)
   const isSelfChat = isUserSelfChat(sock, chatId, message);
-
-  const waConfig = getWhatsAppConfig();
-  const aiConfig = getAiConfig();
-
-  // If fromMe is true:
-  // - In self-chat (Message yourself), messages are typed by the user to themselves, so we process them.
-  // - If it's NOT self-chat, fromMe means an outgoing chat sent to another contact, so we ignore it.
   if (message.key.fromMe && !isSelfChat) {
     return;
   }
 
-  if (isSelfChat) {
-    if (upsertType === 'append') {
-      const rawTimestamp = message.messageTimestamp;
-      const seconds = typeof rawTimestamp?.toNumber === 'function' ? rawTimestamp.toNumber() : Number(rawTimestamp);
-      const messageTime = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
-      if (!messageTime || !sessionConnectedAtMs || messageTime < (sessionConnectedAtMs - 2 * 60 * 1000) || messageTime > (Date.now() + 60 * 1000)) {
-        return;
-      }
-    }
-  } else {
-    const eligibleEvent = shouldProcessWhatsAppUpsert({
-      type: upsertType,
-      message,
-      connectedAtMs: sessionConnectedAtMs,
-      allowedChatIds: new Set(),
-      allowedChatIdsAreHashed: true,
-      discoveryMode: false
-    });
-
-    if (!eligibleEvent) return;
-  }
-
   const isGroup = chatId.endsWith('@g.us');
+  const waConfig = getWhatsAppConfig();
   if (isGroup && !waConfig.allowGroups) {
-    console.log('[WhatsApp] Ignored group message; groups are disabled.');
     return;
   }
 
-  // Real-time contact detection and authorization
-  // Self-chat with linked administrator is always approved
-  let authCheck = { authorized: true, status: 'APPROVED' };
-  if (!isSelfChat) {
-    authCheck = checkContactAuthorization({
-      primaryJid: chatId,
-      alternateJid: message.key.remoteJidAlt,
-      pushName: message.pushName
-    });
-  }
+  // Phase 4 Zero-Trust Firewall (RAM-only evaluation)
+  const chatHash = computeChatHash(chatId);
 
-  const chatRef = getHashedChatId(chatId);
-
-  if (!authCheck.authorized) {
-    console.log(`[WhatsApp] Ignored non-approved incoming chat (${authCheck.status}): ${chatRef}`);
+  // If in block list -> drop silently
+  if (isBlocked(chatHash)) {
     return;
   }
-
-  console.log(`[WhatsApp] Accepted approved incoming chat: ${chatRef} ${isSelfChat ? '(Self-Chat Admin)' : ''}`);
-  recordMetric({ metricType: 'message.incoming', metadata: { chatRef, isGroup, isSelfChat } });
 
   const text = extractText(message);
   const content = unwrapMessageContent(message.message);
   const imageMessage = content.imageMessage;
   if (!text && !imageMessage) return;
 
-  const conversationId = `whatsapp:${chatId}`;
-  const trimmed = text.trim();
+  const trimmedText = text ? text.trim() : '';
+  const isExplicitCmd = trimmedText.startsWith('!') || trimmedText.startsWith('/');
 
-  // ==========================================
-  // In-Chat Command Routing
-  // ==========================================
-  // 1. Reset command (!reset or !clear)
-  if (!imageMessage && /^!(reset|clear)$/i.test(trimmed)) {
-    await resetConversation(conversationId);
-    console.log(`[Memory] Cleared memory for chat: ${chatRef}`);
-    await sendNotice(sock, chatId, '🔄 Conversation memory has been cleared. We can start fresh!');
+  if (message.key.fromMe && !isSelfChat && !isExplicitCmd) {
     return;
   }
 
-  // 2. Status command (!status or !ai status)
-  if (!imageMessage && /^!(status|ai\s+status)$/i.test(trimmed)) {
-    const primary = aiConfig.textPrimaryModel || 'openai/gpt-oss-120b';
-    const fallbacks = (aiConfig.textFallbackModels || []).join(', ') || 'None';
-    const vision = aiConfig.visionModel || 'qwen/qwen3.8-27b';
-    const dryRunNotice = waConfig.whatsappDryRun 
-      ? '\n\n⚠️ *Note: Dry Run mode is ON in the Valtry Console. Normal message replies are simulated. Toggle Dry Run OFF in the dashboard header to send live replies.*'
-      : '';
-
-    const statusMsg = `🤖 *Valtry AI Status*\n• *Connection:* Active & Online\n• *Primary Model:* ${primary}\n• *Fallbacks:* ${fallbacks}\n• *Vision Model:* ${aiConfig.imageProcessingEnabled ? vision : 'Disabled'}\n• *Dry Run:* ${waConfig.whatsappDryRun ? 'ON (Simulated)' : 'OFF (Live)'}\n• *Memory Store:* AES-256-GCM Encrypted${dryRunNotice}`;
-    await sendNotice(sock, chatId, statusMsg);
-    return;
-  }
-
-  // 3. Models command (!models or !ai models)
-  if (!imageMessage && /^!(models|ai\s+models)$/i.test(trimmed)) {
-    const modelsMsg = `📋 *Valtry Configured AI Models*\n• *Primary Text:* ${aiConfig.textPrimaryModel || 'openai/gpt-oss-120b'}\n• *Fallback Text:* ${(aiConfig.textFallbackModels || []).join(', ') || 'openai/gpt-oss-20b'}\n• *Vision Multimodal:* ${aiConfig.visionModel || 'qwen/qwen3.8-27b'}\n\n_Configure custom models in the Valtry Console AI Models tab._`;
-    await sendNotice(sock, chatId, modelsMsg);
-    return;
-  }
-
-  // 4. Help command (!help or !ai)
-  if (!imageMessage && /^!(help|ai)$/i.test(trimmed)) {
-    const helpMsg = `💡 *Valtry AI Commands*\n• *!status* or *!ai status* — View AI model & connection status\n• *!models* — View configured text and vision models\n• *!reset* — Clear conversation memory\n• *!help* — Show available commands\n\n💬 Send any text or photo to chat with Valtry AI!`;
-    await sendNotice(sock, chatId, helpMsg);
-    return;
-  }
-
-  if (!waConfig.aiResponseEnabled || !aiConfig.aiResponseEnabled) {
-    console.log('[WhatsApp] AI responses are currently disabled in runtime configuration.');
-    return;
-  }
-
-  let image;
-  if (imageMessage) {
-    if (!aiConfig.imageProcessingEnabled) {
-      await sendNotice(sock, chatId, 'Image processing is currently disabled.', waConfig.whatsappDryRun);
-      return;
-    }
+  // Intercept and handle management commands in self-chat or from the account owner
+  if ((isSelfChat || message.key.fromMe) && isCommand(trimmedText)) {
     try {
-      image = await downloadWhatsAppImage(sock, message, imageMessage, aiConfig.maxImageBytes);
-    } catch (error) {
-      console.warn('[WhatsApp] Image processing error:', error.message);
-      await sendNotice(sock, chatId, 'I could not process that image. Please send a supported image under the size limit.', waConfig.whatsappDryRun);
+      console.log(`[WhatsApp] Intercepted command "${trimmedText}" from ${chatId}`);
+      await handleSelfChatCommand(chatId, trimmedText);
+      return;
+    } catch (cmdErr) {
+      console.error('[WhatsApp] Failed to execute command:', cmdErr);
+      await sendOutgoingMessage(chatId, `⚠️ Failed to execute command: ${cmdErr.message}`);
       return;
     }
   }
 
-  const startedAt = Date.now();
-  emitSocketEvent('ai.request.started', { chatRef, hasImage: Boolean(image), startedAt });
+  console.log(`[WhatsApp] Inbound message from ${chatId} (selfChat: ${isSelfChat}): "${trimmedText.slice(0, 50)}"`);
 
-  let result;
-  try {
-    result = await replyInConversation({ conversationId, text, image });
-    emitSocketEvent('ai.request.completed', {
-      chatRef,
-      modelUsed: result.modelUsed,
-      durationMs: Date.now() - startedAt,
-      fallbackUsed: result.fallbackUsed
-    });
-    recordMetric({ metricType: 'ai.request.success', metadata: { modelUsed: result.modelUsed } });
-  } catch (error) {
-    console.error('[WhatsApp] AI request failed:', error.message);
-    emitSocketEvent('ai.request.failed', { chatRef, error: error.message });
-    recordMetric({ metricType: 'ai.request.failed', metadata: { error: error.message } });
-    await sendNotice(sock, chatId, 'Valtry AI is temporarily busy right now. Please try again in a moment.', waConfig.whatsappDryRun);
-    return;
-  }
+  const rawTimestamp = message.messageTimestamp;
+  const seconds = typeof rawTimestamp?.toNumber === 'function' ? rawTimestamp.toNumber() : Number(rawTimestamp);
+  const ts = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : Date.now();
+  const from = message.pushName || extractPhoneNumberFromJid(chatId) || chatId;
+  const id = message.key.id;
 
-  if (waConfig.whatsappDryRun) {
-    console.log(`[DRY RUN] AI reply prepared for ${chatRef}. Reply omitted from logs.`);
-    if (isSelfChat) {
-      await sendNotice(sock, chatId, `🤖 *[Dry Run Simulation]*\n${result.reply}\n\n_(Note: Dry Run is ON. Other users do not receive live replies until Dry Run is toggled OFF in the console.)_`);
+  let media = null;
+  if (imageMessage) {
+    try {
+      const img = await downloadWhatsAppImage(sock, message, imageMessage, 12000000);
+      media = img?.dataUrl || null;
+    } catch (err) {
+      console.warn('[WhatsApp] Could not download image:', err.message);
     }
-    return;
   }
 
-  try {
-    await sendWhatsAppMessage(sock, chatId, { text: result.reply });
-    console.log(`[WhatsApp] Reply sent to ${chatRef}`);
-  } catch (err) {
-    console.error(`[WhatsApp] Failed to send reply to ${chatRef}:`, err.message);
+  // Anti-Ban Reply-Only Enforcement Guard:
+  // Strictly verifies sender approval before emitting 'message' to trigger AI evaluation.
+  const isApprovedSender = enforceReplyOnlyGuard(chatHash, isSelfChat);
+  if (isApprovedSender) {
+    registerChat(chatHash, chatId);
+
+    let mediaUrl = null;
+    if (media && isSupabaseEnabled()) {
+      mediaUrl = await uploadMediaToSupabase({ dataUrl: media, chatHash, messageId: id });
+    }
+
+    if (isSupabaseEnabled()) {
+      upsertContactInSupabase({
+        chatHash,
+        jid: chatId,
+        name: from,
+        state: 'approved',
+        isSelfChat
+      }).catch(() => {});
+      saveMessageToSupabase({
+        id,
+        chatHash,
+        fromLabel: from,
+        role: 'user',
+        body: text || (media ? '[Image]' : ''),
+        mediaUrl,
+        isSelfChat,
+        ts
+      }).catch(() => {});
+    }
+
+    emitMessage({
+      id,
+      chatHash,
+      from,
+      body: text,
+      ...(media ? { media } : {}),
+      ...(mediaUrl ? { mediaUrl } : {}),
+      ts
+    });
+
+    // If this is self-chat and no browser client is currently connected via Socket.IO,
+    // evaluate the AI prompt directly on the server so the user receives a response on WhatsApp even with browser closed.
+    const connectedSockets = getConnectedSocketCount();
+    if (isSelfChat && connectedSockets === 0 && (text || media)) {
+      try {
+        console.log(`[WhatsApp] Standalone self-chat AI processing for: "${(text || '[Image]').slice(0, 50)}"...`);
+        const ai = getAiConfig();
+        const activeSystemPrompt = (ai?.systemPrompt || envConfig.systemPrompt || '').trim();
+        const messages = [];
+        if (activeSystemPrompt) {
+          messages.push({ role: 'system', content: activeSystemPrompt });
+        }
+        if (media) {
+          messages.push({
+            role: 'user',
+            content: [
+              ...(text ? [{ type: 'text', text }] : [{ type: 'text', text: 'Describe or answer about this image.' }]),
+              { type: 'image_url', image_url: { url: media } }
+            ]
+          });
+        } else {
+          messages.push({ role: 'user', content: text });
+        }
+        const aiResult = await routeAI({ messages, hasMedia: Boolean(media) });
+        if (aiResult?.text) {
+          await sendOutgoingMessage(chatId, aiResult.text);
+          if (isSupabaseEnabled()) {
+            saveMessageToSupabase({
+              id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              chatHash,
+              fromLabel: 'Valtry AI',
+              role: 'assistant',
+              body: aiResult.text,
+              model: aiResult.modelUsed || null,
+              isSelfChat: true,
+              ts: Date.now()
+            }).catch(() => {});
+          }
+        }
+      } catch (aiErr) {
+        console.error('[WhatsApp] Standalone self-chat AI error:', aiErr);
+        await sendOutgoingMessage(chatId, `⚠️ AI processing error: ${aiErr.message}`);
+      }
+    }
+  } else {
+    // Unapproved sender -> emit pending access request only. AI will NEVER reply.
+    if (isSupabaseEnabled()) {
+      upsertContactInSupabase({
+        chatHash,
+        jid: chatId,
+        name: from,
+        state: 'pending',
+        isSelfChat: false
+      }).catch(() => {});
+      savePendingToSupabase({
+        id,
+        chatHash,
+        fromLabel: from,
+        body: text || (media ? '[Image]' : ''),
+        ts
+      }).catch(() => {});
+    }
+    emitPending({
+      id,
+      from,
+      body: text,
+      ts,
+      chatHash
+    });
   }
 }
 
 export async function connectWhatsAppClient({ force = false } = {}) {
-  // Wait for any in-flight logout to finalize before creating a replacement socket
   if (logoutPromise) {
     try {
       await logoutPromise;
@@ -390,10 +537,8 @@ export async function connectWhatsAppClient({ force = false } = {}) {
     return getWhatsAppStatus();
   }
 
-  // Monotonically advance connection generation to invalidate any dangling socket listeners
   const currentGen = ++connectionGeneration;
 
-  // Clear pending reconnect timer and ensure previous socket is closed
   clearTimeout(reconnectTimer);
   if (activeSocket) {
     try {
@@ -406,24 +551,105 @@ export async function connectWhatsAppClient({ force = false } = {}) {
 
   stopping = false;
   connectionState = 'CONNECTING';
-  emitSocketEvent('whatsapp.status', { status: connectionState });
+  emitCurrentStatus();
+
+  // Print startup anti-ban module report
+  logActiveAntiBanModules();
 
   const authDir = path.resolve(envConfig.waAuthDir);
-  await mkdir(authDir, { recursive: true });
+  let state;
+  let saveCreds;
 
-  const { state, saveCreds } = await useMultiFileAuthState(authDir);
+  if (isSupabaseEnabled()) {
+    console.log('[WhatsApp] Using Supabase-backed persistent auth state (valtry_whatsapp_auth).');
+    ({ state, saveCreds } = await useSupabaseAuthState());
+  } else {
+    await mkdir(authDir, { recursive: true });
+    console.log('[WhatsApp] Auth credentials are kept on local disk; configure Supabase for cloud persistence.');
+    ({ state, saveCreds } = await useMultiFileAuthState(authDir));
+  }
   if (currentGen !== connectionGeneration) {
     return getWhatsAppStatus();
   }
 
-  const sock = makeWASocket({
+  // 1. Device Fingerprint & Version:
+  const { version } = await fetchLatestBaileysVersion().catch(() => ({
+    version: [2, 3000, 1043857760]
+  }));
+
+  const seed = path.basename(authDir) + '-' + (state.creds?.me?.id || 'valtry-session');
+  const fp = generateFingerprint({
+    enabled: true,
+    randomizeAppVersion: false,
+    randomizeOsVersion: true,
+    randomizeDeviceModel: true,
+    seed
+  });
+
+  const socketConfig = applyFingerprint({
+    version,
     auth: state,
     logger: mediaLogger,
-    browser: Browsers.ubuntu('Valtry WhatsApp AI'),
+    browser: Browsers.macOS('Desktop'),
     markOnlineOnConnect: false,
     syncFullHistory: false,
     emitOwnEvents: false
+  }, fp);
+
+  // Restore web version & browser: applyFingerprint unconditionally overrides them with mobile app versions [2, 24, ...] which triggers WhatsApp 405 Connection Failure
+  socketConfig.version = version;
+  socketConfig.browser = Browsers.macOS('Desktop');
+
+  const baseSock = makeWASocket(socketConfig);
+
+  // 2. Anti-Ban Middleware (baileys-antiban):
+  // Wraps socket with moderate preset, legitimacy signals, reply-ratio guard,
+  // adaptive rate limiting, 7-day warmup, and session health stability monitor.
+  const sock = wrapSocket(baseSock, {
+    preset: 'moderate',
+    replyRatio: {
+      enabled: true,
+      minRatio: 0.10,
+      minMessagesBeforeEnforce: 5
+    },
+    sessionStability: {
+      enabled: true,
+      healthMonitoring: true,
+      badMacThreshold: 3,
+      badMacWindowMs: 60000
+    },
+    warmUp: {
+      warmUpDays: 7,
+      day1Limit: 20,
+      growthFactor: 1.8
+    },
+    onAtRisk: (status) => {
+      if (status.risk === 'critical' || status.risk === 'high') {
+        triggerAutoPause(`Session at ${status.risk} risk: ${status.recommendation}`);
+      }
+    }
+  }, undefined, {
+    legitimacySignals: {
+      enableTypos: true,
+      typoProbability: 0.03,
+      enableReadGaps: true,
+      enableTypingPauses: true
+    },
+    groupOpGuard: {
+      limits: {
+        add: { max: 3, windowMs: 600000 },
+        create: { max: 2, windowMs: 600000 }
+      }
+    }
   });
+
+  // Attach delivery tracker warning & auto-pause listener
+  if (sock.antiban?.deliveryTracker) {
+    sock.antiban.deliveryTracker.onLowDeliveryRate = (rate) => {
+      console.warn(`[Anti-Ban WARNING] Single-tick-never-double-tick pattern detected: delivery rate fell to ${(rate * 100).toFixed(1)}% (< 60%). Halting aggressive retries.`);
+      triggerAutoPause(`Low delivery rate (${(rate * 100).toFixed(1)}%) indicates potential message dropping or soft ban`);
+    };
+  }
 
   activeSocket = sock;
   sock.ev.on('creds.update', (...args) => {
@@ -469,7 +695,7 @@ export async function connectWhatsAppClient({ force = false } = {}) {
       };
       await writeQrImage(qr);
       if (currentGen !== connectionGeneration || currentQrGen !== qrGeneration) return;
-      emitSocketEvent('whatsapp.qr', currentQr);
+      emitQr({ qr, dataUrl });
     }
 
     if (connection === 'open') {
@@ -490,30 +716,47 @@ export async function connectWhatsAppClient({ force = false } = {}) {
       await removeQrImage();
       if (currentGen !== connectionGeneration) return;
       console.log('[WhatsApp] Connected and authenticated.');
-      emitSocketEvent('whatsapp.connected', { account: linkedAccount, connectedAt: new Date(sessionConnectedAtMs).toISOString() });
-      emitSocketEvent('whatsapp.status', getWhatsAppStatus());
+      emitCurrentStatus();
+
+      // Start periodic health event emitter (every 30 seconds)
+      if (healthInterval) clearInterval(healthInterval);
+      healthInterval = setInterval(collectAndEmitHealth, 30000);
+      collectAndEmitHealth();
     }
 
     if (connection === 'close') {
       qrGeneration++;
+      if (healthInterval) {
+        clearInterval(healthInterval);
+        healthInterval = null;
+      }
+
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      console.warn(`[WhatsApp Disconnect] Code: ${statusCode || 'unknown'}, Error:`, lastDisconnect?.error?.message || lastDisconnect?.error || 'No error details');
       currentQr = null;
       activeSocket = null;
       await removeQrImage();
 
       if (currentGen !== connectionGeneration) return;
 
-      if (statusCode === DisconnectReason.loggedOut) {
+      // Anti-ban early warning for authorization errors (401 / 403)
+      if (statusCode === 401 || statusCode === 403 || statusCode === DisconnectReason.loggedOut) {
         connectionState = 'DISCONNECTED';
         linkedAccount = null;
-        console.warn('[WhatsApp] Session logged out.');
-        emitSocketEvent('whatsapp.logged_out', { reason: 'Device unlinked or session logged out' });
-        emitSocketEvent('whatsapp.status', getWhatsAppStatus());
+        console.warn(`[Anti-Ban WARNING] Authorization error ${statusCode || 'loggedOut'} (Forbidden/Logged Out) detected. Disabling aggressive reconnection to prevent account flagging.`);
+        emitCurrentStatus();
       } else if (!stopping && shouldReconnect) {
+        // If anti-ban has auto-paused, avoid aggressive reconnection
+        if (isAutoPaused) {
+          console.warn('[Anti-Ban] System is currently auto-paused. Skipping aggressive reconnection.');
+          connectionState = 'DISCONNECTED';
+          emitCurrentStatus();
+          return;
+        }
+
         connectionState = 'CONNECTING';
-        emitSocketEvent('whatsapp.reconnecting', { attemptInMs: 3000 });
-        emitSocketEvent('whatsapp.status', getWhatsAppStatus());
+        emitCurrentStatus();
 
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(() => {
@@ -523,8 +766,7 @@ export async function connectWhatsAppClient({ force = false } = {}) {
         }, 3000);
       } else {
         connectionState = 'DISCONNECTED';
-        emitSocketEvent('whatsapp.disconnected', { reason: 'Disconnected by administrator or shutdown' });
-        emitSocketEvent('whatsapp.status', getWhatsAppStatus());
+        emitCurrentStatus();
       }
     }
   });
@@ -542,10 +784,14 @@ export async function connectWhatsAppClient({ force = false } = {}) {
   return getWhatsAppStatus();
 }
 
-export async function disconnectWhatsAppClient({ actor = 'admin', ipAddress = null } = {}) {
+export async function disconnectWhatsAppClient() {
   stopping = true;
   connectionGeneration++;
   clearTimeout(reconnectTimer);
+  if (healthInterval) {
+    clearInterval(healthInterval);
+    healthInterval = null;
+  }
 
   if (activeSocket) {
     try {
@@ -559,27 +805,22 @@ export async function disconnectWhatsAppClient({ actor = 'admin', ipAddress = nu
   connectionState = 'DISCONNECTED';
   currentQr = null;
   await removeQrImage();
-
-  recordAuditLog({
-    action: 'whatsapp.disconnect',
-    actor,
-    details: {},
-    ipAddress
-  });
-
-  emitSocketEvent('whatsapp.disconnected', { reason: 'Manual disconnect' });
-  emitSocketEvent('whatsapp.status', getWhatsAppStatus());
+  emitCurrentStatus();
 
   return getWhatsAppStatus();
 }
 
-export async function logoutWhatsAppClient({ actor = 'admin', ipAddress = null } = {}) {
+export async function logoutWhatsAppClient() {
   if (logoutPromise) return logoutPromise;
 
   logoutPromise = (async () => {
     stopping = true;
     const currentLogoutGen = ++connectionGeneration;
     clearTimeout(reconnectTimer);
+    if (healthInterval) {
+      clearInterval(healthInterval);
+      healthInterval = null;
+    }
 
     if (activeSocket) {
       const sockToClose = activeSocket;
@@ -595,12 +836,13 @@ export async function logoutWhatsAppClient({ actor = 'admin', ipAddress = null }
       }
     }
 
-    // Immediately reflect non-connected state so system is not reported as connected during or after credential wipe
     connectionState = 'DISCONNECTED';
     currentQr = null;
     linkedAccount = null;
 
-    // Clear credentials
+    if (isSupabaseEnabled()) {
+      await clearSupabaseAuthState();
+    }
     const authDir = path.resolve(envConfig.waAuthDir);
     try {
       await rm(authDir, { recursive: true, force: true });
@@ -614,16 +856,7 @@ export async function logoutWhatsAppClient({ actor = 'admin', ipAddress = null }
     }
 
     await removeQrImage();
-
-    recordAuditLog({
-      action: 'whatsapp.logout',
-      actor,
-      details: {},
-      ipAddress
-    });
-
-    emitSocketEvent('whatsapp.logged_out', { reason: 'Logged out by administrator' });
-    emitSocketEvent('whatsapp.status', getWhatsAppStatus());
+    emitCurrentStatus();
 
     return getWhatsAppStatus();
   })().finally(() => {
@@ -634,15 +867,15 @@ export async function logoutWhatsAppClient({ actor = 'admin', ipAddress = null }
 }
 
 export function getWhatsAppStatus() {
-  const waConfig = getWhatsAppConfig();
+  const fw = getFirewallSettings();
   return {
     status: connectionState,
     connected: connectionState === 'CONNECTED',
     connectedAt: sessionConnectedAtMs ? new Date(sessionConnectedAtMs).toISOString() : null,
     account: linkedAccount,
     qrAvailable: Boolean(currentQr),
-    dryRun: waConfig.whatsappDryRun,
-    allowGroups: waConfig.allowGroups
+    dryRun: fw.dryRun,
+    allowGroups: false
   };
 }
 

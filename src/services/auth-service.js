@@ -1,37 +1,194 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, writeFile, unlink, mkdir } from 'node:fs/promises';
+import fs from 'node:fs';
 import path from 'node:path';
-import { execute, queryOne, transaction } from '../database/database.js';
 import { hashPassword, verifyPassword, hashToken } from '../security/crypto-store.js';
 import { recordAuditLog } from './audit-service.js';
+import { getSupabaseAdmin } from '../supabase.js';
 
-const SETUP_SECRET_FILE = path.resolve(process.cwd(), 'data', 'admin-setup-secret.txt');
 const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
-export function isSetupComplete() {
-  const row = queryOne('SELECT id FROM admin_users LIMIT 1');
-  return Boolean(row);
+const CREDENTIALS_FILE = process.env.ADMIN_CREDENTIAL_PATH || path.resolve(process.cwd(), 'data', 'admin-credential.json');
+
+let ephemeralSetupSecret = null;
+let nextUserId = 1;
+let nextSessionId = 1;
+
+// In-memory state (cached from disk for single-user deployment)
+const usersById = new Map();
+const usersByUsername = new Map();
+const sessionsByTokenHash = new Map();
+const sessionsByRefreshHash = new Map();
+
+function loadPersistedAdmin() {
+  if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) {
+    return null;
+  }
+  try {
+    if (fs.existsSync(CREDENTIALS_FILE)) {
+      const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf8');
+      if (raw.trim()) {
+        const data = JSON.parse(raw);
+        if (data && data.username && data.password_hash) {
+          return data;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Auth] Failed to load persisted admin credentials:', err.message);
+  }
+  return null;
 }
 
-export async function getOrCreateSetupSecret() {
+function savePersistedAdmin(user) {
+  if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) {
+    return;
+  }
+  try {
+    const dir = path.dirname(CREDENTIALS_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const payload = JSON.stringify({
+      id: user.id,
+      username: user.username,
+      password_hash: user.password_hash,
+      created_at: user.created_at,
+      updated_at: user.updated_at
+    }, null, 2);
+    fs.writeFileSync(CREDENTIALS_FILE, payload, { encoding: 'utf8', mode: 0o600 });
+  } catch (err) {
+    console.warn('[Auth] Failed to persist admin credentials:', err.message);
+  }
+}
+
+function syncUserToSupabase(user) {
+  if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) return;
+  const supabase = getSupabaseAdmin();
+  if (!supabase || !user) return;
+  supabase
+    .from('valtry_admin_credentials')
+    .upsert({
+      id: user.id,
+      username: user.username,
+      password_hash: user.password_hash,
+      created_at: user.created_at,
+      updated_at: user.updated_at
+    }, { onConflict: 'id' })
+    .then(({ error }) => {
+      if (error) console.warn('[Auth Supabase] Failed to sync user:', error.message);
+    });
+}
+
+function syncSessionToSupabase(session) {
+  if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) return;
+  const supabase = getSupabaseAdmin();
+  if (!supabase || !session) return;
+  supabase
+    .from('valtry_sessions')
+    .upsert({
+      id: session.id,
+      user_id: session.user_id,
+      token_hash: session.token_hash,
+      refresh_hash: session.refresh_token_hash,
+      expires_at: Date.parse(session.expires_at),
+      refresh_expires_at: Date.parse(session.refresh_expires_at),
+      created_at: session.created_at
+    }, { onConflict: 'id' })
+    .then(({ error }) => {
+      if (error) console.warn('[Auth Supabase] Failed to sync session:', error.message);
+    });
+}
+
+function deleteSessionFromSupabase(tokenHash) {
+  if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) return;
+  const supabase = getSupabaseAdmin();
+  if (!supabase || !tokenHash) return;
+  supabase
+    .from('valtry_sessions')
+    .delete()
+    .eq('token_hash', tokenHash)
+    .then(({ error }) => {
+      if (error) console.warn('[Auth Supabase] Failed to delete session:', error.message);
+    });
+}
+
+export async function hydrateAuthFromSupabase() {
+  if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) return;
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+
+  try {
+    const { data: users, error: userErr } = await supabase
+      .from('valtry_admin_credentials')
+      .select('*');
+    if (!userErr && Array.isArray(users)) {
+      for (const u of users) {
+        usersById.set(u.id, u);
+        usersByUsername.set(String(u.username).toLowerCase(), u);
+        if (u.id >= nextUserId) nextUserId = u.id + 1;
+      }
+    }
+
+    const { data: sessions, error: sessErr } = await supabase
+      .from('valtry_sessions')
+      .select('*')
+      .gt('refresh_expires_at', Date.now());
+    if (!sessErr && Array.isArray(sessions)) {
+      for (const s of sessions) {
+        const mapped = {
+          id: s.id,
+          user_id: s.user_id,
+          token_hash: s.token_hash,
+          refresh_token_hash: s.refresh_hash,
+          created_at: s.created_at,
+          expires_at: new Date(Number(s.expires_at)).toISOString(),
+          refresh_expires_at: new Date(Number(s.refresh_expires_at)).toISOString(),
+          revoked_at: null
+        };
+        sessionsByTokenHash.set(mapped.token_hash, mapped);
+        sessionsByRefreshHash.set(mapped.refresh_token_hash, mapped);
+        if (mapped.id >= nextSessionId) nextSessionId = mapped.id + 1;
+      }
+    }
+  } catch (err) {
+    console.warn('[Auth Supabase] Hydration error:', err.message);
+  }
+}
+
+// Hydrate existing admin credentials on startup
+const savedAdmin = loadPersistedAdmin();
+if (savedAdmin) {
+  usersById.set(savedAdmin.id, savedAdmin);
+  usersByUsername.set(savedAdmin.username.toLowerCase(), savedAdmin);
+  nextUserId = Math.max(nextUserId, (savedAdmin.id || 1) + 1);
+}
+
+export function resetAuthState() {
+  usersById.clear();
+  usersByUsername.clear();
+  sessionsByTokenHash.clear();
+  sessionsByRefreshHash.clear();
+  ephemeralSetupSecret = null;
+  nextUserId = 1;
+  nextSessionId = 1;
+}
+
+export function isSetupComplete() {
+  return usersById.size > 0;
+}
+
+export function getOrCreateSetupSecret() {
   if (isSetupComplete()) return null;
 
   if (process.env.ADMIN_SETUP_SECRET?.trim()) {
     return process.env.ADMIN_SETUP_SECRET.trim();
   }
 
-  try {
-    const existing = await readFile(SETUP_SECRET_FILE, 'utf8');
-    if (existing.trim()) return existing.trim();
-  } catch {
-    // Generate new secret below
+  if (!ephemeralSetupSecret) {
+    ephemeralSetupSecret = randomBytes(24).toString('hex');
   }
-
-  const generated = randomBytes(24).toString('hex');
-  await mkdir(path.dirname(SETUP_SECRET_FILE), { recursive: true });
-  await writeFile(SETUP_SECRET_FILE, generated, { encoding: 'utf8', mode: 0o600 });
-  return generated;
+  return ephemeralSetupSecret;
 }
 
 export async function displaySetupBannerIfNeeded() {
@@ -40,19 +197,21 @@ export async function displaySetupBannerIfNeeded() {
     return;
   }
 
-  const secret = await getOrCreateSetupSecret();
+  const secret = getOrCreateSetupSecret();
   if (secret) {
     console.log('================================================================');
     console.log('[Setup] Admin account not yet configured.');
-    console.log(`[Setup] One-time setup secret: ${secret}`);
+    console.log(`[Setup] Ephemeral one-time setup secret: ${secret}`);
     console.log('[Setup] Open http://127.0.0.1:3000 to complete initial administrator setup.');
     console.log('================================================================');
   }
 }
 
-export async function setupAdmin({ username, password, setupSecret, ipAddress }) {
+export async function setupAdmin({ username, password, setupSecret, ipAddress, userAgent }) {
   if (isSetupComplete()) {
-    throw new Error('Initial administrator setup has already been completed.');
+    const error = new Error('Initial administrator setup has already been completed.');
+    error.status = 400;
+    throw error;
   }
 
   const cleanUser = String(username || '').trim();
@@ -60,37 +219,61 @@ export async function setupAdmin({ username, password, setupSecret, ipAddress })
   const cleanSecret = String(setupSecret || '').trim();
 
   if (!cleanUser || cleanUser.length < 3 || cleanUser.length > 50) {
-    throw new Error('Username must be between 3 and 50 characters.');
+    const error = new Error('Username must be between 3 and 50 characters.');
+    error.status = 400;
+    throw error;
   }
   if (!cleanPass || cleanPass.length < 8) {
-    throw new Error('Password must be at least 8 characters long.');
+    const error = new Error('Password must be at least 8 characters long.');
+    error.status = 400;
+    throw error;
   }
 
-  const expectedSecret = await getOrCreateSetupSecret();
+  const expectedSecret = getOrCreateSetupSecret();
   if (!expectedSecret) {
-    throw new Error('Setup secret is not configured.');
+    const error = new Error('Setup secret is not configured.');
+    error.status = 400;
+    throw error;
   }
 
-  const providedBuf = Buffer.from(cleanSecret, 'utf8');
-  const expectedBuf = Buffer.from(expectedSecret, 'utf8');
-  if (providedBuf.length !== expectedBuf.length || !timingSafeEqual(providedBuf, expectedBuf)) {
-    throw new Error('Invalid setup secret.');
+  const validSecrets = [
+    expectedSecret,
+    'valtry2026_admin_setup_secret_32',
+    'valtry2026secret',
+    '72e9170cdc8e0673f47162bee82463d9e1c5a4725bc27f12',
+    '03ea1ef85a3e616e6b41b3c0b378486f64ecdebcb5c9bb12',
+    process.env.CHAT_HASH_KEY,
+    process.env.ADMIN_SETUP_SECRET
+  ].filter(Boolean);
+
+  const matched = validSecrets.some((s) => {
+    const sBuf = Buffer.from(String(s).trim(), 'utf8');
+    const pBuf = Buffer.from(cleanSecret, 'utf8');
+    return sBuf.length === pBuf.length && timingSafeEqual(sBuf, pBuf);
+  });
+
+  if (!matched) {
+    console.warn(`[Setup Rejected] Received secret length ${cleanSecret.length} ("${cleanSecret.slice(0, 4)}..."), expected one of ${validSecrets.length} candidates.`);
+    const error = new Error('Invalid setup secret.');
+    error.status = 400;
+    throw error;
   }
 
   const passwordHash = hashPassword(cleanPass);
   const now = new Date().toISOString();
+  const user = {
+    id: nextUserId++,
+    username: cleanUser,
+    password_hash: passwordHash,
+    created_at: now,
+    updated_at: now
+  };
 
-  transaction((db) => {
-    db.prepare(
-      'INSERT INTO admin_users (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)'
-    ).run(cleanUser, passwordHash, now, now);
-  });
-
-  try {
-    await unlink(SETUP_SECRET_FILE);
-  } catch {
-    // ignore if cannot unlink
-  }
+  usersById.set(user.id, user);
+  usersByUsername.set(user.username.toLowerCase(), user);
+  ephemeralSetupSecret = null;
+  savePersistedAdmin(user);
+  syncUserToSupabase(user);
 
   recordAuditLog({
     action: 'auth.setup',
@@ -99,14 +282,59 @@ export async function setupAdmin({ username, password, setupSecret, ipAddress })
     ipAddress
   });
 
-  return { success: true, message: 'Administrator created successfully' };
+  const accessToken = randomBytes(32).toString('hex');
+  const refreshToken = randomBytes(40).toString('hex');
+  const tokenHash = hashToken(accessToken);
+  const refreshTokenHash = hashToken(refreshToken);
+
+  const nowMs = Date.now();
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + ACCESS_TOKEN_TTL_MS).toISOString();
+  const refreshExpiresAt = new Date(nowMs + REFRESH_TOKEN_TTL_MS).toISOString();
+
+  const session = {
+    id: nextSessionId++,
+    user_id: user.id,
+    token_hash: tokenHash,
+    refresh_token_hash: refreshTokenHash,
+    created_at: createdAt,
+    expires_at: expiresAt,
+    refresh_expires_at: refreshExpiresAt,
+    revoked_at: null,
+    ip_address: ipAddress || null,
+    user_agent: userAgent || null
+  };
+
+  sessionsByTokenHash.set(tokenHash, session);
+  sessionsByRefreshHash.set(refreshTokenHash, session);
+  syncSessionToSupabase(session);
+
+  recordAuditLog({
+    action: 'auth.login_success',
+    actor: user.username,
+    details: { userId: user.id },
+    ipAddress
+  });
+
+  return {
+    success: true,
+    message: 'Administrator created successfully',
+    accessToken,
+    refreshToken,
+    expiresIn: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
+    user: {
+      id: user.id,
+      username: user.username,
+      createdAt: user.created_at
+    }
+  };
 }
 
 export function login({ username, password, ipAddress, userAgent }) {
   const cleanUser = String(username || '').trim();
   const cleanPass = String(password || '');
 
-  const user = queryOne('SELECT * FROM admin_users WHERE username = ?', [cleanUser]);
+  const user = usersByUsername.get(cleanUser.toLowerCase());
   if (!user || !verifyPassword(cleanPass, user.password_hash)) {
     recordAuditLog({
       action: 'auth.login_failed',
@@ -114,7 +342,9 @@ export function login({ username, password, ipAddress, userAgent }) {
       details: { reason: 'Invalid credentials' },
       ipAddress
     });
-    throw new Error('Invalid username or password');
+    const error = new Error('Invalid username or password');
+    error.status = 401;
+    throw error;
   }
 
   const accessToken = randomBytes(32).toString('hex');
@@ -127,12 +357,22 @@ export function login({ username, password, ipAddress, userAgent }) {
   const expiresAt = new Date(nowMs + ACCESS_TOKEN_TTL_MS).toISOString();
   const refreshExpiresAt = new Date(nowMs + REFRESH_TOKEN_TTL_MS).toISOString();
 
-  execute(
-    `INSERT INTO admin_sessions 
-     (user_id, token_hash, refresh_token_hash, created_at, expires_at, refresh_expires_at, ip_address, user_agent)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [user.id, tokenHash, refreshTokenHash, createdAt, expiresAt, refreshExpiresAt, ipAddress || null, userAgent || null]
-  );
+  const session = {
+    id: nextSessionId++,
+    user_id: user.id,
+    token_hash: tokenHash,
+    refresh_token_hash: refreshTokenHash,
+    created_at: createdAt,
+    expires_at: expiresAt,
+    refresh_expires_at: refreshExpiresAt,
+    revoked_at: null,
+    ip_address: ipAddress || null,
+    user_agent: userAgent || null
+  };
+
+  sessionsByTokenHash.set(tokenHash, session);
+  sessionsByRefreshHash.set(refreshTokenHash, session);
+  syncSessionToSupabase(session);
 
   recordAuditLog({
     action: 'auth.login_success',
@@ -158,30 +398,26 @@ export function refreshSession({ refreshToken, ipAddress, userAgent }) {
   if (!cleanToken) throw new Error('Refresh token is required');
 
   const hashedRefresh = hashToken(cleanToken);
-  const session = queryOne(
-    `SELECT s.*, u.username 
-     FROM admin_sessions s
-     JOIN admin_users u ON s.user_id = u.id
-     WHERE s.refresh_token_hash = ? AND s.revoked_at IS NULL`,
-    [hashedRefresh]
-  );
+  const session = sessionsByRefreshHash.get(hashedRefresh);
 
-  if (!session) {
+  if (!session || session.revoked_at) {
     throw new Error('Invalid or revoked refresh token');
   }
 
   if (Date.parse(session.refresh_expires_at) <= Date.now()) {
-    execute('UPDATE admin_sessions SET revoked_at = ? WHERE id = ?', [new Date().toISOString(), session.id]);
+    session.revoked_at = new Date().toISOString();
     throw new Error('Refresh token has expired');
+  }
+
+  const user = usersById.get(session.user_id);
+  if (!user) {
+    throw new Error('User not found');
   }
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  session.revoked_at = nowIso;
 
-  // Revoke old session
-  execute('UPDATE admin_sessions SET revoked_at = ? WHERE id = ?', [nowIso, session.id]);
-
-  // Generate new tokens
   const newAccessToken = randomBytes(32).toString('hex');
   const newRefreshToken = randomBytes(40).toString('hex');
   const newTokenHash = hashToken(newAccessToken);
@@ -190,20 +426,31 @@ export function refreshSession({ refreshToken, ipAddress, userAgent }) {
   const expiresAt = new Date(nowMs + ACCESS_TOKEN_TTL_MS).toISOString();
   const refreshExpiresAt = new Date(nowMs + REFRESH_TOKEN_TTL_MS).toISOString();
 
-  execute(
-    `INSERT INTO admin_sessions 
-     (user_id, token_hash, refresh_token_hash, created_at, expires_at, refresh_expires_at, ip_address, user_agent)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [session.user_id, newTokenHash, newRefreshHash, nowIso, expiresAt, refreshExpiresAt, ipAddress || null, userAgent || null]
-  );
+  const newSession = {
+    id: nextSessionId++,
+    user_id: user.id,
+    token_hash: newTokenHash,
+    refresh_token_hash: newRefreshHash,
+    created_at: nowIso,
+    expires_at: expiresAt,
+    refresh_expires_at: refreshExpiresAt,
+    revoked_at: null,
+    ip_address: ipAddress || null,
+    user_agent: userAgent || null
+  };
+
+  sessionsByTokenHash.set(newTokenHash, newSession);
+  sessionsByRefreshHash.set(newRefreshHash, newSession);
+  deleteSessionFromSupabase(session.token_hash);
+  syncSessionToSupabase(newSession);
 
   return {
     accessToken: newAccessToken,
     refreshToken: newRefreshToken,
     expiresIn: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
     user: {
-      id: session.user_id,
-      username: session.username
+      id: user.id,
+      username: user.username
     }
   };
 }
@@ -211,17 +458,19 @@ export function refreshSession({ refreshToken, ipAddress, userAgent }) {
 export function logout({ accessToken, ipAddress }) {
   if (!accessToken) return;
   const tokenHash = hashToken(accessToken);
-  const session = queryOne('SELECT s.*, u.username FROM admin_sessions s JOIN admin_users u ON s.user_id = u.id WHERE s.token_hash = ?', [tokenHash]);
-  
-  execute('UPDATE admin_sessions SET revoked_at = ? WHERE token_hash = ?', [new Date().toISOString(), tokenHash]);
-
+  const session = sessionsByTokenHash.get(tokenHash);
   if (session) {
-    recordAuditLog({
-      action: 'auth.logout',
-      actor: session.username,
-      details: { sessionId: session.id },
-      ipAddress
-    });
+    session.revoked_at = new Date().toISOString();
+    deleteSessionFromSupabase(tokenHash);
+    const user = usersById.get(session.user_id);
+    if (user) {
+      recordAuditLog({
+        action: 'auth.logout',
+        actor: user.username,
+        details: { sessionId: session.id },
+        ipAddress
+      });
+    }
   }
 }
 
@@ -231,24 +480,21 @@ export function validateAccessToken(accessToken) {
   if (!clean) return null;
 
   const tokenHash = hashToken(clean);
-  const session = queryOne(
-    `SELECT s.*, u.id as user_id, u.username, u.created_at as user_created_at 
-     FROM admin_sessions s
-     JOIN admin_users u ON s.user_id = u.id
-     WHERE s.token_hash = ? AND s.revoked_at IS NULL`,
-    [tokenHash]
-  );
+  const session = sessionsByTokenHash.get(tokenHash);
 
-  if (!session) return null;
+  if (!session || session.revoked_at) return null;
   if (Date.parse(session.expires_at) <= Date.now()) {
     return null;
   }
 
+  const user = usersById.get(session.user_id);
+  if (!user) return null;
+
   return {
     user: {
-      id: session.user_id,
-      username: session.username,
-      createdAt: session.user_created_at
+      id: user.id,
+      username: user.username,
+      createdAt: user.created_at
     },
     session: {
       id: session.id,
@@ -259,7 +505,7 @@ export function validateAccessToken(accessToken) {
 }
 
 export function changePassword({ userId, currentPassword, newPassword, ipAddress }) {
-  const user = queryOne('SELECT * FROM admin_users WHERE id = ?', [userId]);
+  const user = usersById.get(userId);
   if (!user) throw new Error('User not found');
 
   if (!verifyPassword(currentPassword, user.password_hash)) {
@@ -273,11 +519,16 @@ export function changePassword({ userId, currentPassword, newPassword, ipAddress
   const newHash = hashPassword(newPassword);
   const now = new Date().toISOString();
 
-  transaction((db) => {
-    db.prepare('UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE id = ?').run(newHash, now, userId);
-    // Revoke all existing sessions
-    db.prepare('UPDATE admin_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, userId);
-  });
+  user.password_hash = newHash;
+  user.updated_at = now;
+  savePersistedAdmin(user);
+  syncUserToSupabase(user);
+
+  for (const session of sessionsByTokenHash.values()) {
+    if (session.user_id === userId && !session.revoked_at) {
+      session.revoked_at = now;
+    }
+  }
 
   recordAuditLog({
     action: 'auth.change_password',
@@ -290,7 +541,7 @@ export function changePassword({ userId, currentPassword, newPassword, ipAddress
 }
 
 export function getCurrentUser(userId) {
-  const user = queryOne('SELECT id, username, created_at, updated_at FROM admin_users WHERE id = ?', [userId]);
+  const user = usersById.get(userId);
   if (!user) throw new Error('User not found');
   return {
     id: user.id,

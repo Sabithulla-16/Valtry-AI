@@ -1,70 +1,107 @@
-import { execute, queryAll, queryOne } from '../database/database.js';
+import { getSupabaseAdmin } from '../supabase.js';
+
+// Audit & metrics store (in-memory ring buffer + optional Supabase persistence)
+const inMemoryAuditLogs = [];
+const inMemoryMetrics = [];
+const MAX_LOGS = 100;
+
+export async function hydrateAuditFromSupabase() {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+  try {
+    const [{ data: logs }, { data: metrics }] = await Promise.all([
+      supabase.from('valtry_audit_logs').select('*').order('created_at', { ascending: false }).limit(MAX_LOGS),
+      supabase.from('valtry_metrics').select('*').order('created_at', { ascending: false }).limit(MAX_LOGS)
+    ]);
+    if (Array.isArray(logs) && logs.length > 0) {
+      inMemoryAuditLogs.splice(0, inMemoryAuditLogs.length, ...logs.map((l) => ({
+        id: l.id,
+        action: l.action,
+        actor: l.actor,
+        details: l.details,
+        ipAddress: l.ip_address,
+        created_at: l.created_at
+      })));
+    }
+    if (Array.isArray(metrics) && metrics.length > 0) {
+      inMemoryMetrics.splice(0, inMemoryMetrics.length, ...metrics.map((m) => ({
+        id: m.id,
+        metricType: m.metric_type,
+        metadata: m.metadata,
+        created_at: m.created_at
+      })));
+    }
+  } catch (err) {
+    console.warn('[Audit Supabase] Hydration error:', err.message);
+  }
+}
 
 export function recordAuditLog({ action, actor = 'admin', details = null, ipAddress = null }) {
   try {
-    const detailsJson = details ? JSON.stringify(details) : null;
-    execute(
-      'INSERT INTO audit_logs (action, actor, details, ip_address, created_at) VALUES (?, ?, ?, ?, ?)',
-      [action, actor, detailsJson, ipAddress, new Date().toISOString()]
-    );
+    const entry = {
+      id: inMemoryAuditLogs.length + 1,
+      action,
+      actor,
+      details,
+      ipAddress,
+      created_at: new Date().toISOString()
+    };
+    inMemoryAuditLogs.unshift(entry);
+    if (inMemoryAuditLogs.length > MAX_LOGS) inMemoryAuditLogs.pop();
+
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      supabase
+        .from('valtry_audit_logs')
+        .insert({ action, actor, details, ip_address: ipAddress })
+        .then(({ error }) => {
+          if (error) console.warn('[Audit Supabase] Failed to insert log:', error.message);
+        });
+    }
   } catch (error) {
-    console.error('[Audit Log] Failed to record audit log:', error.message);
+    console.error('[Audit Log] Failed to record in-memory audit log:', error.message);
   }
 }
 
 export function recordMetric({ metricType, metadata = null }) {
   try {
-    const metaJson = metadata ? JSON.stringify(metadata) : null;
-    execute(
-      'INSERT INTO activity_metrics (metric_type, metadata, created_at) VALUES (?, ?, ?)',
-      [metricType, metaJson, new Date().toISOString()]
-    );
+    const entry = {
+      id: inMemoryMetrics.length + 1,
+      metricType,
+      metadata,
+      created_at: new Date().toISOString()
+    };
+    inMemoryMetrics.unshift(entry);
+    if (inMemoryMetrics.length > MAX_LOGS) inMemoryMetrics.pop();
+
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      supabase
+        .from('valtry_metrics')
+        .insert({ metric_type: metricType, metadata })
+        .then(({ error }) => {
+          if (error) console.warn('[Audit Supabase] Failed to insert metric:', error.message);
+        });
+    }
   } catch (error) {
-    console.error('[Metric] Failed to record metric:', error.message);
+    console.error('[Metric] Failed to record in-memory metric:', error.message);
   }
 }
 
 export function getAuditLogs({ limit = 50, offset = 0, action = null } = {}) {
-  let sql = 'SELECT * FROM audit_logs';
-  const params = [];
+  let filtered = inMemoryAuditLogs;
   if (action) {
-    sql += ' WHERE action = ?';
-    params.push(action);
+    filtered = filtered.filter((item) => item.action === action);
   }
-  sql += ' ORDER BY id DESC LIMIT ? OFFSET ?';
-  params.push(limit, offset);
-  
-  const rows = queryAll(sql, params);
-  const total = queryOne(
-    `SELECT COUNT(*) as count FROM audit_logs${action ? ' WHERE action = ?' : ''}`,
-    action ? [action] : []
-  )?.count || 0;
-
-  return {
-    total,
-    limit,
-    offset,
-    items: rows.map((r) => ({
-      id: r.id,
-      action: r.action,
-      actor: r.actor,
-      details: r.details ? JSON.parse(r.details) : null,
-      ipAddress: r.ip_address,
-      createdAt: r.created_at,
-      created_at: r.created_at
-    }))
-  };
+  const total = filtered.length;
+  const items = filtered.slice(offset, offset + limit);
+  return { total, limit, offset, items };
 }
 
-export function getMetricCounts({ since } = {}) {
-  const sinceIso = since || new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const rows = queryAll(
-    'SELECT metric_type, COUNT(*) as count FROM activity_metrics WHERE created_at >= ? GROUP BY metric_type',
-    [sinceIso]
-  );
-  const counts = {};
-  for (const r of rows) {
-    counts[r.metric_type] = r.count;
+export function getActivityMetrics({ limit = 100, metricType = null } = {}) {
+  let filtered = inMemoryMetrics;
+  if (metricType) {
+    filtered = filtered.filter((item) => item.metricType === metricType);
   }
-  return counts;
+  return filtered.slice(0, limit);
 }

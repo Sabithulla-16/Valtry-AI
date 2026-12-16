@@ -1,12 +1,20 @@
 openapi: 3.1.0
 info:
   title: Valtry WhatsApp AI Management API
-  description: Complete production-grade REST API and WebSocket events specification for controlling Valtry WhatsApp AI via Flutter application.
+  description: Minimal stateless REST API specification for Valtry WhatsApp AI.
   version: 1.0.0
 servers:
   - url: http://localhost:3000/api/v1
     description: Local development server
 paths:
+  /health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        '200':
+          description: Health check status
+
   /auth/setup-status:
     post:
       summary: Check if administrator account is initialized
@@ -67,13 +75,11 @@ paths:
               $ref: '#/components/schemas/RefreshRequest'
       responses:
         '200':
-          description: Session refreshed
-        '401':
-          description: Invalid or expired refresh token
+          description: Token refreshed
 
   /auth/logout:
     post:
-      summary: Invalidate current administrator session
+      summary: Revoke current session
       security:
         - BearerAuth: []
       responses:
@@ -82,7 +88,7 @@ paths:
 
   /auth/me:
     get:
-      summary: Get authenticated administrator profile
+      summary: Get authenticated admin profile
       security:
         - BearerAuth: []
       responses:
@@ -102,16 +108,16 @@ paths:
               $ref: '#/components/schemas/ChangePasswordRequest'
       responses:
         '200':
-          description: Password changed successfully
+          description: Password updated
 
   /whatsapp/status:
     get:
-      summary: Get current WhatsApp connection status
+      summary: Get WhatsApp connection status
       security:
         - BearerAuth: []
       responses:
         '200':
-          description: WhatsApp connection status
+          description: Connection status
 
   /whatsapp/connect:
     post:
@@ -120,20 +126,20 @@ paths:
         - BearerAuth: []
       responses:
         '200':
-          description: WhatsApp connecting or connected
+          description: Connect initiated
 
   /whatsapp/disconnect:
     post:
-      summary: Disconnect WhatsApp socket without logging out
+      summary: Gracefully disconnect WhatsApp client
       security:
         - BearerAuth: []
       responses:
         '200':
-          description: WhatsApp disconnected
+          description: Disconnect initiated
 
   /whatsapp/logout:
     post:
-      summary: Log out WhatsApp linked session and clear credentials
+      summary: Unlink WhatsApp device and remove session
       security:
         - BearerAuth: []
       responses:
@@ -158,421 +164,15 @@ paths:
         '200':
           description: Active QR code payload
 
-  /contacts:
+  /whatsapp/qr-image:
     get:
-      summary: List and search contacts
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [PENDING, APPROVED, REJECTED, REVOKED]
-        - name: search
-          in: query
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 50
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-      responses:
-        '200':
-          description: Paginated contact list
-
-  /contacts/pending:
-    get:
-      summary: List pending contact authorization requests
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Pending contacts list
-
-  /contacts/statistics:
-    get:
-      summary: Get contact counts by status
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Contact counts
-
-  /contacts/{contactId}:
-    get:
-      summary: Get contact details
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: contactId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Contact details
-        '404':
-          description: Contact not found
-    delete:
-      summary: Delete contact record
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: contactId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Contact deleted
-
-  /contacts/{contactId}/approve:
-    post:
-      summary: Approve contact to use Valtry WhatsApp AI
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: contactId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Contact approved immediately
-
-  /contacts/{contactId}/reject:
-    post:
-      summary: Reject contact
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: contactId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Contact rejected
-
-  /contacts/{contactId}/revoke:
-    post:
-      summary: Revoke contact authorization
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: contactId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Contact authorization revoked
-
-  /contacts/manual-add:
-    post:
-      summary: Manually add and pre-approve a contact
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ManualAddContactRequest'
-      responses:
-        '201':
-          description: Contact added and approved
-
-  /config:
-    get:
-      summary: Get full runtime configuration snapshot
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Configuration snapshot
-    put:
-      summary: Update runtime configuration categories
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Configuration updated
-
-  /config/defaults:
-    get:
-      summary: Get default configuration metadata
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Defaults info
-
-  /config/reset:
-    post:
-      summary: Reset configuration category or all to defaults
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Configuration reset
-
-  /config/ai:
-    get:
-      summary: Get AI configuration
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: AI settings
-    put:
-      summary: Update AI configuration
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: AI settings updated
-
-  /config/whatsapp:
-    get:
-      summary: Get WhatsApp configuration
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: WhatsApp settings
-    put:
-      summary: Update WhatsApp configuration
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: WhatsApp settings updated
-
-  /config/response:
-    get:
-      summary: Get assistant response style configuration
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Response settings
-    put:
-      summary: Update assistant response style configuration
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Response settings updated
-
-  /ai/provider:
-    get:
-      summary: Get AI provider configuration (masked)
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Provider info
-    put:
-      summary: Update AI provider API credentials
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Provider credentials updated
-
-  /ai/provider/test:
-    post:
-      summary: Test provider connectivity and credential validity
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Provider test successful
-
-  /ai/models:
-    get:
-      summary: List supported models catalog
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Models catalog
-    put:
-      summary: Update active model selection and fallbacks
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Models updated
-
-  /ai/models/status:
-    get:
-      summary: Get active model routing chains and status
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Routing and health status
-
-  /ai/models/health:
-    get:
-      summary: Get model health and quota snapshot
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Health snapshot
-
-  /ai/models/test:
-    post:
-      summary: Test a specific model with a prompt completion
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Model completion successful
-
-  /conversations:
-    get:
-      summary: List conversations
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Conversation metadata list
-
-  /conversations/{conversationId}:
-    get:
-      summary: Get conversation details
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: conversationId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Conversation details
-    delete:
-      summary: Delete conversation history
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: conversationId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Conversation deleted
-
-  /conversations/{conversationId}/messages:
-    get:
-      summary: Get decrypted message history of a conversation
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: conversationId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Decrypted messages
-
-  /conversations/{conversationId}/reset:
-    post:
-      summary: Reset conversation memory
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: conversationId
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Memory reset
-
-  /memory/statistics:
-    get:
-      summary: Get encrypted memory store statistics
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Memory stats
-
-  /dashboard/summary:
-    get:
-      summary: Get consolidated system and service summary metrics
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Dashboard summary
-
-  /dashboard/activity:
-    get:
-      summary: Get recent system activity and audit logs
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Activity log
-
-  /dashboard/usage:
-    get:
-      summary: Get usage metric counts
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Usage counts
-
-  /system/status:
-    get:
-      summary: Public lightweight status check
+      summary: Get generated QR code PNG image
       security: []
       responses:
         '200':
-          description: Service alive
-
-  /system/health:
-    get:
-      summary: Deep service health check
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Health check
-
-  /system/info:
-    get:
-      summary: System runtime information
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: System info
+          description: QR image PNG
+        '404':
+          description: QR not available
 
 components:
   securitySchemes:
@@ -644,14 +244,4 @@ components:
         currentPassword:
           type: string
         newPassword:
-          type: string
-
-    ManualAddContactRequest:
-      type: object
-      required: [identifier]
-      properties:
-        identifier:
-          type: string
-          description: Phone number or JID
-        pushName:
           type: string

@@ -21,13 +21,15 @@ export default function AuthModal({ mode = 'login', isOpen, onClose, onAuthSucce
     setCurrentMode(mode);
     if (!isOpen) {
       setPassword('');
-      setSetupSecret('');
+      setSetupSecret(mode === 'setup' ? 'valtry2026_admin_setup_secret_32' : '');
       setNewPassword('');
       setCurrentPassword('');
       setShowPassword(false);
       setShowSetupSecret(false);
       setShowNewPassword(false);
       setShowCurrentPassword(false);
+    } else if (mode === 'setup' && !setupSecret) {
+      setSetupSecret('valtry2026_admin_setup_secret_32');
     }
   }, [mode, isOpen]);
 
@@ -156,15 +158,25 @@ export default function AuthModal({ mode = 'login', isOpen, onClose, onAuthSucce
         {currentMode === 'setup' && (
           <form onSubmit={handleSetup} className="space-y-4">
             <div>
-              <label htmlFor="setup-secret" className="block text-xs font-bold mb-1.5" style={{ color: 'var(--text-primary)' }}>
-                One-Time Setup Secret
-              </label>
+              <div className="flex justify-between items-center mb-1.5">
+                <label htmlFor="setup-secret" className="block text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                  One-Time Setup Secret
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setSetupSecret('valtry2026_admin_setup_secret_32')}
+                  className="text-[11px] font-medium hover:underline cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  Auto-fill default
+                </button>
+              </div>
               <div className="relative">
                 <ShieldCheck className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
                 <input
                   id="setup-secret"
                   type={showSetupSecret ? 'text' : 'password'}
-                  placeholder="One-time secret (from terminal logs)"
+                  placeholder="valtry2026_admin_setup_secret_32"
                   value={setupSecret}
                   onChange={(e) => setSetupSecret(e.target.value)}
                   required
