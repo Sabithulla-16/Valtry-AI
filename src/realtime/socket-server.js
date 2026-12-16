@@ -55,7 +55,7 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
         }
         return callback(new Error('Not allowed by CORS'));
       },
-      methods: ['GET', 'POST', 'PUT', 'DELETE'],
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
       credentials: true
     },
     pingInterval: 25000,
