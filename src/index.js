@@ -60,11 +60,12 @@ const socketIo = initializeSocketServer(server, getRuntimeConfig().api?.corsAllo
 app.use(express.json({ limit: '2mb' }));
 
 app.use((req, res, next) => {
-  const allowed = getRuntimeConfig().api?.corsAllowedOrigins || ['*'];
-  const origin = req.headers.origin;
+  const rawAllowed = getRuntimeConfig().api?.corsAllowedOrigins || ['*'];
+  const allowed = rawAllowed.map((o) => String(o).trim().replace(/\/+$/, ''));
+  const origin = req.headers.origin ? String(req.headers.origin).replace(/\/+$/, '') : '';
   res.setHeader('Vary', 'Origin');
 
-  if (origin && allowed.includes(origin)) {
+  if (origin && (allowed.includes('*') || allowed.includes(origin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   } else if (allowed.includes('*')) {

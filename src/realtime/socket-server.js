@@ -41,9 +41,20 @@ function getCurrentStatus() {
 export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
   if (ioInstance) return ioInstance;
 
+  const normalizedOrigins = Array.isArray(corsOrigins)
+    ? corsOrigins.map((o) => String(o).trim().replace(/\/+$/, '')).filter(Boolean)
+    : ['*'];
+
   const io = new Server(httpServer, {
     cors: {
-      origin: Array.isArray(corsOrigins) && corsOrigins.includes('*') ? '*' : corsOrigins,
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        const cleanOrigin = String(origin).replace(/\/+$/, '');
+        if (normalizedOrigins.includes('*') || normalizedOrigins.includes(cleanOrigin)) {
+          return callback(null, true);
+        }
+        return callback(new Error('Not allowed by CORS'));
+      },
       methods: ['GET', 'POST', 'PUT', 'DELETE'],
       credentials: true
     },

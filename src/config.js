@@ -69,7 +69,7 @@ export const config = {
   systemPrompt: process.env.AI_SYSTEM_PROMPT?.trim() || defaultSystemPrompt,
   corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || '*')
     .split(',')
-    .map((item) => item.trim())
+    .map((item) => item.trim().replace(/\/+$/, ''))
     .filter(Boolean),
   supabaseUrl: (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, ''),
   supabaseServiceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || '').trim(),
