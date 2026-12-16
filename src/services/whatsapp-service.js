@@ -353,21 +353,10 @@ async function handleIncomingMessage(sock, message, upsertType) {
   if (chatId.endsWith('@broadcast') || chatId.endsWith('@newsletter')) return;
 
   const isSelfChat = isUserSelfChat(sock, chatId, message);
-  if (message.key.fromMe && !isSelfChat) {
-    return;
-  }
 
   const isGroup = chatId.endsWith('@g.us');
   const waConfig = getWhatsAppConfig();
   if (isGroup && !waConfig.allowGroups) {
-    return;
-  }
-
-  // Phase 4 Zero-Trust Firewall (RAM-only evaluation)
-  const chatHash = computeChatHash(chatId);
-
-  // If in block list -> drop silently
-  if (isBlocked(chatHash)) {
     return;
   }
 
@@ -378,10 +367,6 @@ async function handleIncomingMessage(sock, message, upsertType) {
 
   const trimmedText = text ? text.trim() : '';
   const isExplicitCmd = trimmedText.startsWith('!') || trimmedText.startsWith('/');
-
-  if (message.key.fromMe && !isSelfChat && !isExplicitCmd) {
-    return;
-  }
 
   // Intercept and handle management commands in self-chat or from the account owner
   if ((isSelfChat || message.key.fromMe) && isCommand(trimmedText)) {
@@ -394,6 +379,18 @@ async function handleIncomingMessage(sock, message, upsertType) {
       await sendOutgoingMessage(chatId, `⚠️ Failed to execute command: ${cmdErr.message}`);
       return;
     }
+  }
+
+  if (message.key.fromMe && !isSelfChat && !isExplicitCmd) {
+    return;
+  }
+
+  // Phase 4 Zero-Trust Firewall (RAM-only evaluation)
+  const chatHash = computeChatHash(chatId);
+
+  // If in block list -> drop silently
+  if (!isSelfChat && isBlocked(chatHash)) {
+    return;
   }
 
   log.debug('Inbound WhatsApp message received', { isSelfChat, hasMedia: Boolean(imageMessage) });
@@ -455,13 +452,14 @@ async function handleIncomingMessage(sock, message, upsertType) {
       ts
     });
 
-    // If this is self-chat and no browser client is currently connected via Socket.IO,
-    // evaluate the AI prompt directly on the server so the user receives a response on WhatsApp even with browser closed.
+    // If no browser client is currently connected via Socket.IO,
+    // evaluate the AI prompt directly on the server for both self-chat and approved contacts.
     const connectedSockets = getConnectedSocketCount();
-    if (isSelfChat && connectedSockets === 0 && (text || media)) {
+    if (connectedSockets === 0 && (text || media)) {
       try {
-        log.debug('Processing standalone self-chat AI request', { hasMedia: Boolean(media) });
+        log.debug('Processing standalone server-side AI request', { isSelfChat, hasMedia: Boolean(media) });
         const ai = getAiConfig();
+        const fw = getFirewallSettings();
         const activeSystemPrompt = (ai?.systemPrompt || envConfig.systemPrompt || '').trim();
         const messages = [];
         if (activeSystemPrompt) {
@@ -480,7 +478,11 @@ async function handleIncomingMessage(sock, message, upsertType) {
         }
         const aiResult = await routeAI({ messages, hasMedia: Boolean(media) });
         if (aiResult?.text) {
-          await sendOutgoingMessage(chatId, aiResult.text);
+          if (fw.dryRun && !isSelfChat) {
+            log.debug('Dry-run active; standalone reply suppressed', { chatHash });
+          } else {
+            await sendOutgoingMessage(chatId, aiResult.text);
+          }
           if (isSupabaseEnabled()) {
             saveMessageToSupabase({
               id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -489,14 +491,16 @@ async function handleIncomingMessage(sock, message, upsertType) {
               role: 'assistant',
               body: aiResult.text,
               model: aiResult.modelUsed || null,
-              isSelfChat: true,
+              isSelfChat,
               ts: Date.now()
             }).catch(() => {});
           }
         }
       } catch (aiErr) {
-        log.error('Standalone self-chat AI error', { error: aiErr.message });
-        await sendOutgoingMessage(chatId, `⚠️ AI processing error: ${aiErr.message}`);
+        log.error('Standalone AI processing error', { isSelfChat, error: aiErr.message });
+        if (isSelfChat) {
+          await sendOutgoingMessage(chatId, `⚠️ AI processing error: ${aiErr.message}`);
+        }
       }
     }
   } else {
@@ -596,7 +600,7 @@ export async function connectWhatsAppClient({ force = false } = {}) {
     browser: Browsers.macOS('Desktop'),
     markOnlineOnConnect: false,
     syncFullHistory: false,
-    emitOwnEvents: false
+    emitOwnEvents: true
   }, fp);
 
   // Restore web version & browser: applyFingerprint unconditionally overrides them with mobile app versions [2, 24, ...] which triggers WhatsApp 405 Connection Failure

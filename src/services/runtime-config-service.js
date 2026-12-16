@@ -1,6 +1,7 @@
 import { config as envConfig } from '../config.js';
 import { recordAuditLog } from './audit-service.js';
 import { getSupabaseAdmin } from '../supabase.js';
+import { updateFirewallSettings } from './firewall-service.js';
 
 let activeConfig = null;
 let ephemeralProviderCredentials = {
@@ -83,6 +84,11 @@ export async function hydrateRuntimeConfigFromSupabase() {
       if (envConfig.corsAllowedOrigins?.length && !envConfig.corsAllowedOrigins.includes('*')) {
         activeConfig.api.corsAllowedOrigins = [...envConfig.corsAllowedOrigins];
       }
+      // Sync hydrated dryRun and model into firewallSettings
+      updateFirewallSettings({
+        dryRun: Boolean(activeConfig.whatsapp.whatsappDryRun),
+        model: activeConfig.ai.textPrimaryModel
+      });
     }
   } catch (err) {
     console.warn('[Config Supabase] Hydration error:', err.message);
@@ -195,7 +201,15 @@ export function updateCategoryConfig(category, updates, { actor = 'admin', ipAdd
   if ('groqApiKey' in sanitizedDetails) sanitizedDetails.groqApiKey = '***REDACTED***';
 
   persistCategoryToSupabase(category, activeConfig[category]);
-  if (category === 'ai') persistCategoryToSupabase('response', activeConfig.response);
+  if (category === 'ai') {
+    persistCategoryToSupabase('response', activeConfig.response);
+    if (updates.textPrimaryModel) {
+      updateFirewallSettings({ model: updates.textPrimaryModel });
+    }
+  }
+  if (category === 'whatsapp' && updates.whatsappDryRun !== undefined) {
+    updateFirewallSettings({ dryRun: Boolean(updates.whatsappDryRun) });
+  }
   if (category === 'response') persistCategoryToSupabase('ai', activeConfig.ai);
 
   recordAuditLog({
@@ -223,7 +237,15 @@ export function resetCategoryConfig(category, { actor = 'admin', ipAddress = nul
   }
 
   persistCategoryToSupabase(category, activeConfig[category]);
-  if (category === 'ai') persistCategoryToSupabase('response', activeConfig.response);
+  if (category === 'ai') {
+    persistCategoryToSupabase('response', activeConfig.response);
+    if (updates.textPrimaryModel) {
+      updateFirewallSettings({ model: updates.textPrimaryModel });
+    }
+  }
+  if (category === 'whatsapp' && updates.whatsappDryRun !== undefined) {
+    updateFirewallSettings({ dryRun: Boolean(updates.whatsappDryRun) });
+  }
   if (category === 'response') persistCategoryToSupabase('ai', activeConfig.ai);
 
   recordAuditLog({
