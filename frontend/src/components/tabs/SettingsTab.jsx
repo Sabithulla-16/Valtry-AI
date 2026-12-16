@@ -14,9 +14,6 @@ import {
   HardDrive
 } from 'lucide-react';
 import { api } from '../../api';
-import { exportVault, importVault } from '../../vault';
-import { getHandshakePayload } from '../../db';
-import { emitHandshake } from '../../socket';
 
 export default function SettingsTab({ onShowToast, onConfirm }) {
   const [config, setConfig] = useState(null);
@@ -351,17 +348,25 @@ export default function SettingsTab({ onShowToast, onConfirm }) {
               onClick={async () => {
                 try {
                   setIsExporting(true);
-                  const backupJson = await exportVault();
+                  const [contactsRes, messagesRes] = await Promise.all([
+                    api('/data/contacts'),
+                    api('/data/messages?limit=500')
+                  ]);
+                  const backupJson = JSON.stringify({
+                    exportedAt: new Date().toISOString(),
+                    contacts: contactsRes.data || [],
+                    messages: messagesRes.data || []
+                  }, null, 2);
                   const blob = new Blob([backupJson], { type: 'application/json' });
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement('a');
                   a.href = url;
-                  a.download = `valtry-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                  a.download = `valtry-supabase-backup-${new Date().toISOString().slice(0, 10)}.json`;
                   document.body.appendChild(a);
                   a.click();
                   document.body.removeChild(a);
                   URL.revokeObjectURL(url);
-                  onShowToast('Encrypted vault backup exported', 'success');
+                  onShowToast('Supabase data backup exported', 'success');
                 } catch (err) {
                   onShowToast(err.message || 'Export failed', 'error');
                 } finally {
@@ -393,10 +398,20 @@ export default function SettingsTab({ onShowToast, onConfirm }) {
                 try {
                   setIsImporting(true);
                   const text = await file.text();
-                  const res = await importVault(text);
-                  const payload = await getHandshakePayload();
-                  emitHandshake(payload);
-                  onShowToast(`Vault restored: ${res.messagesRestored} messages restored`, 'success');
+                  const parsed = JSON.parse(text);
+                  const contacts = Array.isArray(parsed.contacts) ? parsed.contacts : [];
+                  for (const c of contacts) {
+                    await api('/data/contacts', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        chatHash: c.chat_hash || c.chatHash,
+                        jid: c.jid,
+                        name: c.name,
+                        state: c.state || 'approved'
+                      })
+                    });
+                  }
+                  onShowToast(`Restored ${contacts.length} contacts to Supabase`, 'success');
                 } catch (err) {
                   onShowToast(err.message || 'Restore failed', 'error');
                 } finally {

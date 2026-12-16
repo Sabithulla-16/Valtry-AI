@@ -6,7 +6,9 @@ import {
   blockContact,
   getJidByChatHash,
   getFirewallSettings,
-  updateFirewallSettings
+  updateFirewallSettings,
+  setActiveOwnerUserId,
+  hydrateFirewallFromSupabase
 } from '../services/firewall-service.js';
 import { routeAI } from '../model-router.js';
 import { getWhatsAppStatus, sendOutgoingMessage } from '../services/whatsapp-service.js';
@@ -83,6 +85,10 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
   });
 
   io.on('connection', (socket) => {
+    if (socket.user?.id) {
+      setActiveOwnerUserId(socket.user.id);
+      hydrateFirewallFromSupabase(socket.user.id).catch(() => {});
+    }
     // Helper to guard events against unauthenticated sockets and unhandled throws
     const requireAuth = (handler) => {
       return async (...args) => {
@@ -115,9 +121,9 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
         socket.emit('error', { code: 'INVALID_PAYLOAD', message: 'chatHash is required for approve' });
         return;
       }
-      approveContact(chatHash, jid);
+      approveContact(chatHash, jid, socket.user?.id);
       if (isSupabaseEnabled()) {
-        deletePendingForChatFromSupabase(chatHash).catch(() => {});
+        deletePendingForChatFromSupabase({ chatHash, userId: socket.user?.id }).catch(() => {});
       }
     }));
 
@@ -127,7 +133,7 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
         socket.emit('error', { code: 'INVALID_PAYLOAD', message: 'chatHash is required for block' });
         return;
       }
-      blockContact(chatHash);
+      blockContact(chatHash, socket.user?.id);
     }));
 
     // Client -> Server: send
@@ -156,6 +162,7 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
         if (isSupabaseEnabled()) {
           saveMessageToSupabase({
             id: sentId,
+            userId: socket.user?.id,
             chatHash,
             fromLabel: 'Valtry AI',
             role: 'assistant',

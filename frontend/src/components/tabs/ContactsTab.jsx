@@ -11,7 +11,7 @@ import {
   XCircle, 
   X
 } from 'lucide-react';
-import { db } from '../../db';
+import { api } from '../../api';
 import { emitApprove, emitBlock } from '../../socket';
 
 export default function ContactsTab({ onShowToast, onConfirm }) {
@@ -25,13 +25,29 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
   const [manualName, setManualName] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
 
-  const loadFromDexie = async () => {
+  const loadFromSupabase = async () => {
     try {
       setLoading(true);
-      const [allContacts, pendingList] = await Promise.all([
-        db.contacts.toArray(),
-        db.pending.toArray()
+      const [contactsRes, pendingRes] = await Promise.all([
+        api('/data/contacts'),
+        api('/data/pending')
       ]);
+
+      const allContacts = (Array.isArray(contactsRes.data) ? contactsRes.data : []).map((c) => ({
+        chatHash: c.chat_hash,
+        jid: c.jid || c.chat_hash,
+        name: c.name || c.jid || c.chat_hash,
+        state: c.state || 'pending',
+        isSelfChat: Boolean(c.is_self_chat)
+      }));
+
+      const pendingList = (Array.isArray(pendingRes.data) ? pendingRes.data : []).map((p) => ({
+        id: p.id,
+        chatHash: p.chat_hash,
+        from: p.from_label || p.chat_hash,
+        body: p.body || '',
+        ts: p.ts
+      }));
 
       let filteredContacts = allContacts;
       if (filter !== 'ALL') {
@@ -61,15 +77,15 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
         blocked: blockedCount
       });
     } catch (err) {
-      console.warn('[Dexie] Failed to load contacts/pending:', err);
+      console.warn('[Supabase] Failed to load contacts/pending:', err.message);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadFromDexie();
-    const interval = setInterval(loadFromDexie, 2000);
+    loadFromSupabase();
+    const interval = setInterval(loadFromSupabase, 4000);
     return () => clearInterval(interval);
   }, [filter, search]);
 
@@ -78,22 +94,14 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
       const chatHash = item.chatHash || item.id;
       const jid = item.jid || item.from || chatHash;
 
-      // Update Dexie
-      await db.contacts.put({
-        chatHash,
-        jid,
-        name: item.name || item.from || '',
-        state: 'approved'
+      await api('/data/contacts', {
+        method: 'POST',
+        body: JSON.stringify({ chatHash, jid, name: item.name || item.from || '', state: 'approved' })
       });
-      if (item.id) {
-        await db.pending.delete(item.id);
-      }
-
-      // Emit exact socket contract event
       emitApprove(chatHash, jid);
 
       onShowToast('Contact approved and whitelisted', 'success');
-      loadFromDexie();
+      loadFromSupabase();
     } catch (err) {
       onShowToast(err.message || 'Failed to approve contact', 'error');
     }
@@ -104,22 +112,14 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
       const chatHash = item.chatHash || item.id;
       const jid = item.jid || item.from || '';
 
-      // Update Dexie
-      await db.contacts.put({
-        chatHash,
-        jid,
-        name: item.name || item.from || '',
-        state: 'blocked'
+      await api('/data/contacts', {
+        method: 'POST',
+        body: JSON.stringify({ chatHash, jid, name: item.name || item.from || '', state: 'blocked' })
       });
-      if (item.id) {
-        await db.pending.delete(item.id);
-      }
-
-      // Emit exact socket contract event
       emitBlock(chatHash);
 
       onShowToast('Contact blocked', 'success');
-      loadFromDexie();
+      loadFromSupabase();
     } catch (err) {
       onShowToast(err.message || 'Failed to block contact', 'error');
     }
@@ -129,10 +129,10 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
     const executeDelete = async () => {
       try {
         const chatHash = item.chatHash || item.id;
-        await db.contacts.delete(chatHash);
+        await api(`/data/contacts/${encodeURIComponent(chatHash)}`, { method: 'DELETE' });
         emitBlock(chatHash);
-        onShowToast('Contact removed from local store', 'success');
-        loadFromDexie();
+        onShowToast('Contact removed from Supabase', 'success');
+        loadFromSupabase();
       } catch (err) {
         onShowToast(err.message || 'Failed to delete contact', 'error');
       }
@@ -141,7 +141,7 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
     if (onConfirm) {
       onConfirm({
         title: 'Delete Contact',
-        message: 'Are you sure you want to remove this contact from local storage?',
+        message: 'Are you sure you want to remove this contact from your account?',
         confirmText: 'Delete Contact',
         danger: true,
         icon: 'trash',
@@ -159,22 +159,22 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
 
     try {
       const cleanJid = phone.includes('@') ? phone : `${phone.replace(/^\+/, '')}@s.whatsapp.net`;
-      const chatHash = cleanJid;
-
-      await db.contacts.put({
-        chatHash,
-        jid: cleanJid,
-        name: manualName.trim() || phone,
-        state: 'approved'
+      const res = await api('/data/contacts', {
+        method: 'POST',
+        body: JSON.stringify({
+          jid: cleanJid,
+          name: manualName.trim() || phone,
+          state: 'approved'
+        })
       });
-
+      const chatHash = res.data?.chatHash || cleanJid;
       emitApprove(chatHash, cleanJid);
 
       onShowToast('Contact added & approved', 'success');
       setManualPhone('');
       setManualName('');
       setShowAddModal(false);
-      loadFromDexie();
+      loadFromSupabase();
     } catch (err) {
       onShowToast(err.message || 'Failed to add contact', 'error');
     }

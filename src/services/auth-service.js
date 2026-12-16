@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword, verifyPassword, hashToken } from '../security/crypto-store.js';
 import { recordAuditLog } from './audit-service.js';
-import { getSupabaseAdmin } from '../supabase.js';
+import { getSupabaseAdmin, isSupabaseEnabled } from '../supabase.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('auth');
@@ -44,6 +44,7 @@ function loadPersistedAdmin() {
 }
 
 function savePersistedAdmin(user) {
+  if (isSupabaseEnabled()) return;
   if (process.env.NODE_ENV === 'test' && !process.env.ADMIN_CREDENTIAL_PATH) {
     return;
   }

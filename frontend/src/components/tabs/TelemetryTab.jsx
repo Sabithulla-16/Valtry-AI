@@ -12,7 +12,7 @@ import {
   Zap,
   WifiOff
 } from 'lucide-react';
-import { db } from '../../db';
+import { api } from '../../api';
 
 export default function TelemetryTab({ healthData = {}, autoPauseInfo = {}, onShowToast }) {
   const [messages, setMessages] = useState([]);
@@ -38,10 +38,17 @@ export default function TelemetryTab({ healthData = {}, autoPauseInfo = {}, onSh
   const loadLocalActivity = async () => {
     try {
       setLoading(true);
-      const msgs = await db.messages.orderBy('ts').reverse().limit(30).toArray();
+      const res = await api('/data/messages?limit=30');
+      const msgs = (Array.isArray(res.data) ? res.data : []).slice().reverse().map((m) => ({
+        id: m.id,
+        chatHash: m.chat_hash,
+        role: m.role,
+        model: m.model,
+        ts: m.ts
+      }));
       setMessages(msgs);
     } catch (err) {
-      console.warn('Could not load local activity events:', err);
+      console.warn('Could not load activity events:', err.message);
     } finally {
       setLoading(false);
     }

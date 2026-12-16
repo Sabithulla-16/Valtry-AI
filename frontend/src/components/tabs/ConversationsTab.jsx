@@ -14,9 +14,8 @@ import {
   ShieldCheck,
   Key
 } from 'lucide-react';
-import { db, getHandshakePayload } from '../../db';
-import { safeDecryptString, exportVault, importVault } from '../../vault';
-import { emitHandshake } from '../../socket';
+import { api } from '../../api';
+import { emitBlock } from '../../socket';
 
 export default function ConversationsTab({ onShowToast, onConfirm }) {
   const [conversations, setConversations] = useState([]);
@@ -34,38 +33,39 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
   const fetchConversations = async () => {
     try {
       setLoading(true);
-      const [allContacts, allMessages] = await Promise.all([
-        db.contacts.toArray(),
-        db.messages.toArray()
+      const [contactsRes, messagesRes] = await Promise.all([
+        api('/data/contacts'),
+        api('/data/messages?limit=500')
       ]);
 
-      // Group messages by chatHash
+      const allContacts = Array.isArray(contactsRes.data) ? contactsRes.data : [];
+      const allMessages = Array.isArray(messagesRes.data) ? messagesRes.data : [];
+
       const statsByHash = new Map();
       for (const m of allMessages) {
-        if (!m.chatHash) continue;
-        const current = statsByHash.get(m.chatHash) || { count: 0, lastTs: 0 };
+        const hash = m.chat_hash;
+        if (!hash) continue;
+        const current = statsByHash.get(hash) || { count: 0, lastTs: 0 };
         current.count += 1;
         if (m.ts > current.lastTs) current.lastTs = m.ts;
-        statsByHash.set(m.chatHash, current);
+        statsByHash.set(hash, current);
       }
 
-      // Merge contacts and chatHashes
       const convoMap = new Map();
 
-      // Add all known contacts
       for (const c of allContacts) {
-        const stats = statsByHash.get(c.chatHash) || { count: 0, lastTs: 0 };
-        convoMap.set(c.chatHash, {
-          chatHash: c.chatHash,
-          pushName: c.jid ? c.jid.replace('@s.whatsapp.net', '') : `Contact ${c.chatHash.slice(0, 8)}`,
-          phoneNumber: c.jid || c.chatHash,
+        const hash = c.chat_hash;
+        const stats = statsByHash.get(hash) || { count: 0, lastTs: 0 };
+        convoMap.set(hash, {
+          chatHash: hash,
+          pushName: c.name || (c.jid ? c.jid.replace('@s.whatsapp.net', '') : `Contact ${hash.slice(0, 8)}`),
+          phoneNumber: c.jid || hash,
           messageCount: stats.count,
-          lastMessageAt: stats.lastTs || Date.now(),
+          lastMessageAt: stats.lastTs || Date.parse(c.updated_at) || Date.now(),
           state: c.state
         });
       }
 
-      // Add any chats that have messages but weren't in contacts
       for (const [hash, stats] of statsByHash.entries()) {
         if (!convoMap.has(hash)) {
           convoMap.set(hash, {
@@ -82,8 +82,8 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
       const list = Array.from(convoMap.values()).sort((a, b) => b.lastMessageAt - a.lastMessageAt);
       setConversations(list);
     } catch (err) {
-      console.warn('Failed to load conversations from Dexie:', err);
-      if (onShowToast) onShowToast(err.message || 'Failed to read client vault', 'error');
+      console.warn('Failed to load conversations from Supabase:', err.message);
+      if (onShowToast) onShowToast(err.message || 'Failed to load conversations', 'error');
     } finally {
       setLoading(false);
     }
@@ -101,29 +101,25 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
 
     try {
       setMessagesLoading(true);
-      const encryptedList = await db.messages.where('chatHash').equals(chatHash).sortBy('ts');
+      const res = await api(`/data/messages?chatHash=${encodeURIComponent(chatHash)}&limit=200`);
       if (reqId !== activeReqId.current) return;
 
-      const decrypted = [];
-      for (const m of encryptedList) {
-        const res = await safeDecryptString(m.ciphertext, m.iv);
-        decrypted.push({
-          id: m.id,
-          role: m.role || 'user',
-          content: res.text,
-          model: m.model,
-          ts: m.ts,
-          hasError: Boolean(res.error),
-          errorMessage: res.error
-        });
-      }
+      const rows = Array.isArray(res.data) ? res.data : [];
+      const mapped = rows.map((m) => ({
+        id: m.id,
+        role: m.role || 'user',
+        content: m.body || '',
+        mediaUrl: m.media_url || null,
+        model: m.model,
+        ts: m.ts
+      }));
 
       if (reqId === activeReqId.current) {
-        setMessages(decrypted);
+        setMessages(mapped);
       }
     } catch (err) {
       if (reqId !== activeReqId.current) return;
-      if (onShowToast) onShowToast(err.message || 'Failed to decrypt messages', 'error');
+      if (onShowToast) onShowToast(err.message || 'Failed to load messages', 'error');
     } finally {
       if (reqId === activeReqId.current) {
         setMessagesLoading(false);
@@ -134,8 +130,8 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
   const handleReset = (chatHash) => {
     const executeReset = async () => {
       try {
-        await db.messages.where('chatHash').equals(chatHash).delete();
-        if (onShowToast) onShowToast('Conversation memory cleared from client vault', 'success');
+        await api(`/data/messages?chatHash=${encodeURIComponent(chatHash)}`, { method: 'DELETE' });
+        if (onShowToast) onShowToast('Conversation history cleared from Supabase', 'success');
         if (selectedConvo?.chatHash === chatHash) {
           setMessages([]);
         }
@@ -148,7 +144,7 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
     if (onConfirm) {
       onConfirm({
         title: 'Clear Conversation Memory',
-        message: 'Clear encrypted memory for this conversation? Context will be purged from client vault.',
+        message: 'Clear history for this conversation from Supabase?',
         confirmText: 'Clear Memory',
         danger: true,
         icon: 'reset',
@@ -162,12 +158,11 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
   const handleDelete = (chatHash) => {
     const executeDelete = async () => {
       try {
-        await db.messages.where('chatHash').equals(chatHash).delete();
-        await db.contacts.delete(chatHash);
-        const payload = await getHandshakePayload();
-        emitHandshake(payload);
+        await api(`/data/messages?chatHash=${encodeURIComponent(chatHash)}`, { method: 'DELETE' });
+        await api(`/data/contacts/${encodeURIComponent(chatHash)}`, { method: 'DELETE' });
+        emitBlock(chatHash);
 
-        if (onShowToast) onShowToast('Conversation deleted from client vault', 'success');
+        if (onShowToast) onShowToast('Conversation deleted from Supabase', 'success');
         if (selectedConvo?.chatHash === chatHash) {
           setSelectedConvo(null);
           setMessages([]);
@@ -195,20 +190,28 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
   const handleExportVault = async () => {
     try {
       setIsExporting(true);
-      const backupJson = await exportVault();
+      const [contactsRes, messagesRes] = await Promise.all([
+        api('/data/contacts'),
+        api('/data/messages?limit=500')
+      ]);
+      const backupJson = JSON.stringify({
+        exportedAt: new Date().toISOString(),
+        contacts: contactsRes.data || [],
+        messages: messagesRes.data || []
+      }, null, 2);
       const blob = new Blob([backupJson], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const filename = `valtry-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const filename = `valtry-supabase-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.href = url;
       a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      if (onShowToast) onShowToast('Encrypted client vault exported successfully', 'success');
+      if (onShowToast) onShowToast('Supabase data exported successfully', 'success');
     } catch (err) {
-      if (onShowToast) onShowToast(err.message || 'Failed to export vault', 'error');
+      if (onShowToast) onShowToast(err.message || 'Failed to export data', 'error');
     } finally {
       setIsExporting(false);
     }
@@ -221,18 +224,28 @@ export default function ConversationsTab({ onShowToast, onConfirm }) {
     try {
       setIsImporting(true);
       const text = await file.text();
-      const res = await importVault(text);
-      const payload = await getHandshakePayload();
-      emitHandshake(payload);
+      const parsed = JSON.parse(text);
+      const contacts = Array.isArray(parsed.contacts) ? parsed.contacts : [];
+      for (const c of contacts) {
+        await api('/data/contacts', {
+          method: 'POST',
+          body: JSON.stringify({
+            chatHash: c.chat_hash || c.chatHash,
+            jid: c.jid,
+            name: c.name,
+            state: c.state || 'approved'
+          })
+        });
+      }
 
       if (onShowToast) {
-        onShowToast(`Vault restored: ${res.messagesRestored} messages, ${res.contactsRestored} contacts`, 'success');
+        onShowToast(`Restored ${contacts.length} contacts to Supabase`, 'success');
       }
       setSelectedConvo(null);
       setMessages([]);
       await fetchConversations();
     } catch (err) {
-      if (onShowToast) onShowToast(err.message || 'Failed to restore vault backup', 'error');
+      if (onShowToast) onShowToast(err.message || 'Failed to restore backup', 'error');
     } finally {
       setIsImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';

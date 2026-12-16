@@ -25,7 +25,8 @@ import {
   isWhitelisted,
   isBlocked,
   registerChat,
-  getFirewallSettings
+  getFirewallSettings,
+  getActiveOwnerUserId
 } from './firewall-service.js';
 import { isCommand, handleSelfChatCommand } from './command-handler.js';
 import { isSupabaseEnabled, uploadMediaToSupabase } from '../supabase.js';
@@ -212,13 +213,14 @@ async function sendWhatsAppMessage(sock, chatId, content) {
     return;
   }
   try {
-    const sent = await sock.sendMessage(chatId, content);
+    // Pass empty options object to avoid baileys-antiban v4.10.0 undefined options.circuitBreaker bug
+    const sent = await sock.sendMessage(chatId, content, {});
     if (sent?.key?.id) {
       rememberBotSentId(sent.key.id);
     }
     return sent;
   } catch (err) {
-    console.warn(`[WhatsApp] Delivery to ${chatId} failed: ${err.message}`);
+    log.warn('WhatsApp delivery failed', { error: err.message });
     throw err;
   }
 }
@@ -296,6 +298,7 @@ function isUserSelfChat(sock, chatId, message) {
 }
 
 async function writeQrImage(qr) {
+  if (isSupabaseEnabled()) return;
   try {
     const filePath = path.resolve(envConfig.waQrImagePath);
     await mkdir(path.dirname(filePath), { recursive: true });
@@ -431,8 +434,10 @@ async function handleIncomingMessage(sock, message, upsertType) {
     }
 
     if (isSupabaseEnabled()) {
+      const ownerId = getActiveOwnerUserId();
       upsertContactInSupabase({
         chatHash,
+        userId: ownerId,
         jid: chatId,
         name: from,
         state: 'approved',
@@ -440,6 +445,7 @@ async function handleIncomingMessage(sock, message, upsertType) {
       }).catch(() => {});
       saveMessageToSupabase({
         id,
+        userId: ownerId,
         chatHash,
         fromLabel: from,
         role: 'user',
@@ -493,6 +499,7 @@ async function handleIncomingMessage(sock, message, upsertType) {
           if (isSupabaseEnabled()) {
             saveMessageToSupabase({
               id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              userId: getActiveOwnerUserId(),
               chatHash,
               fromLabel: 'Valtry AI',
               role: 'assistant',
@@ -513,8 +520,10 @@ async function handleIncomingMessage(sock, message, upsertType) {
   } else {
     // Unapproved sender -> emit pending access request only. AI will NEVER reply.
     if (isSupabaseEnabled()) {
+      const ownerId = getActiveOwnerUserId();
       upsertContactInSupabase({
         chatHash,
+        userId: ownerId,
         jid: chatId,
         name: from,
         state: 'pending',
@@ -522,6 +531,7 @@ async function handleIncomingMessage(sock, message, upsertType) {
       }).catch(() => {});
       savePendingToSupabase({
         id,
+        userId: ownerId,
         chatHash,
         fromLabel: from,
         body: text || (media ? '[Image]' : ''),

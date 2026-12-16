@@ -1,6 +1,5 @@
 import { io } from 'socket.io-client';
 import { API_BASE_URL, getAccessToken } from './api';
-import { getHandshakePayload } from './db';
 
 const SOCKET_URL = (import.meta.env.VITE_SOCKET_URL || API_BASE_URL || window.location.origin).trim();
 
@@ -19,14 +18,9 @@ export function getSocket() {
       timeout: 10000
     });
 
-    // On every connect AND reconnect, read Dexie and emit handshake to restore server RAM
-    socketInstance.on('connect', async () => {
-      try {
-        const payload = await getHandshakePayload();
-        socketInstance.emit('handshake', payload);
-      } catch (err) {
-        console.warn('[Socket.IO] Failed to emit handshake on connect:', err);
-      }
+    // On every connect AND reconnect, emit handshake (server hydrates user data from Supabase)
+    socketInstance.on('connect', () => {
+      socketInstance.emit('handshake', {});
     });
 
     socketInstance.on('connect_error', (err) => {

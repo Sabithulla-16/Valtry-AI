@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Users
 } from 'lucide-react';
-import { db } from '../../db';
+import { api } from '../../api';
 
 export default function OverviewTab({ onSwitchTab, waStatus, modelRouting, onShowToast }) {
   const [metrics, setMetrics] = useState({
@@ -28,14 +28,18 @@ export default function OverviewTab({ onSwitchTab, waStatus, modelRouting, onSho
   const fetchOverviewData = async () => {
     try {
       setLoading(true);
-      const [messages, approvedCount] = await Promise.all([
-        db.messages.toArray().catch(() => []),
-        db.contacts.where('state').equals('approved').count().catch(() => 0)
+      const [messagesRes, contactsRes] = await Promise.all([
+        api('/data/messages?limit=500').catch(() => ({ data: [] })),
+        api('/data/contacts').catch(() => ({ data: [] }))
       ]);
+
+      const messages = Array.isArray(messagesRes.data) ? messagesRes.data : [];
+      const contacts = Array.isArray(contactsRes.data) ? contactsRes.data : [];
+      const approvedCount = contacts.filter((c) => c.state === 'approved').length;
 
       const incomingCount = messages.filter((m) => m.role === 'user').length;
       const aiCount = messages.filter((m) => m.role === 'assistant').length;
-      const uniqueChats = new Set(messages.map((m) => m.chatHash).filter(Boolean));
+      const uniqueChats = new Set(messages.map((m) => m.chat_hash).filter(Boolean));
 
       setMetrics({
         totalIncoming: incomingCount,
@@ -45,7 +49,7 @@ export default function OverviewTab({ onSwitchTab, waStatus, modelRouting, onSho
         approvedContacts: approvedCount
       });
     } catch (err) {
-      console.warn('Overview Dexie read error:', err);
+      console.warn('Overview Supabase read error:', err.message);
     } finally {
       setLoading(false);
     }

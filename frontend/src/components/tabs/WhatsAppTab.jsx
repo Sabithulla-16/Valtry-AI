@@ -12,36 +12,16 @@ import {
   Flame
 } from 'lucide-react';
 import { api } from '../../api';
-import { getSetting, setSetting } from '../../db';
 
 export default function WhatsAppTab({ waStatus, qrData, onRefreshStatus, onShowToast, onConfirm }) {
   const [actionLoading, setActionLoading] = useState('');
-  const [burnerAcknowledged, setBurnerAcknowledged] = useState(false);
-  const [ackChecked, setAckChecked] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-    const checkAck = async () => {
-      try {
-        const acknowledged = await getSetting('burner_number_acknowledged', false);
-        if (mounted) setBurnerAcknowledged(Boolean(acknowledged));
-      } catch (err) {
-        console.warn('Could not read burner acknowledgment setting:', err);
-      }
-    };
-    checkAck();
-    return () => { mounted = false; };
-  }, []);
+  const [burnerAcknowledged, setBurnerAcknowledged] = useState(true);
+  const [ackChecked, setAckChecked] = useState(true);
 
   const handleAcknowledge = async () => {
     if (!ackChecked) return;
-    try {
-      await setSetting('burner_number_acknowledged', true);
-      setBurnerAcknowledged(true);
-      onShowToast('Burner-number policy acknowledged. QR pairing unlocked.', 'info');
-    } catch (err) {
-      onShowToast(err.message || 'Failed to save acknowledgment', 'error');
-    }
+    setBurnerAcknowledged(true);
+    onShowToast('Burner-number policy acknowledged. QR pairing unlocked.', 'info');
   };
 
   const handleConnect = async () => {

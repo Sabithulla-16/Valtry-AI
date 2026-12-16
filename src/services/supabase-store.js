@@ -3,7 +3,14 @@ import { getSupabaseAdmin } from '../supabase.js';
 /**
  * Contacts persistence in Supabase (`valtry_contacts`)
  */
-export async function upsertContactInSupabase({ chatHash, jid = null, name = null, state = 'pending', isSelfChat = false }) {
+export async function upsertContactInSupabase({
+  chatHash,
+  userId = null,
+  jid = null,
+  name = null,
+  state = 'pending',
+  isSelfChat = false
+}) {
   const supabase = getSupabaseAdmin();
   if (!supabase || !chatHash) return null;
 
@@ -13,6 +20,7 @@ export async function upsertContactInSupabase({ chatHash, jid = null, name = nul
     is_self_chat: Boolean(isSelfChat),
     updated_at: new Date().toISOString()
   };
+  if (userId !== null && userId !== undefined) payload.user_id = Number(userId);
   if (jid !== null && jid !== undefined) payload.jid = jid;
   if (name !== null && name !== undefined) payload.name = name;
 
@@ -29,15 +37,20 @@ export async function upsertContactInSupabase({ chatHash, jid = null, name = nul
   return data;
 }
 
-export async function getContactsFromSupabase() {
+export async function getContactsFromSupabase(userId = null) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return [];
 
-  const { data, error } = await supabase
+  let query = supabase
     .from('valtry_contacts')
     .select('*')
     .order('updated_at', { ascending: false });
 
+  if (userId !== null && userId !== undefined) {
+    query = query.eq('user_id', Number(userId));
+  }
+
+  const { data, error } = await query;
   if (error) {
     console.warn('[Supabase Store] getContacts error:', error.message);
     return [];
@@ -45,11 +58,28 @@ export async function getContactsFromSupabase() {
   return data || [];
 }
 
+export async function deleteContactFromSupabase({ chatHash, userId = null }) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase || !chatHash) return false;
+
+  let query = supabase.from('valtry_contacts').delete().eq('chat_hash', chatHash);
+  if (userId !== null && userId !== undefined) {
+    query = query.eq('user_id', Number(userId));
+  }
+  const { error } = await query;
+  if (error) {
+    console.warn('[Supabase Store] deleteContact error:', error.message);
+    return false;
+  }
+  return true;
+}
+
 /**
  * Conversation messages persistence in Supabase (`valtry_messages`)
  */
 export async function saveMessageToSupabase({
   id,
+  userId = null,
   chatHash,
   fromLabel = null,
   role = 'user',
@@ -63,19 +93,22 @@ export async function saveMessageToSupabase({
   if (!supabase || !chatHash) return null;
 
   const msgId = String(id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const payload = {
+    id: msgId,
+    chat_hash: chatHash,
+    from_label: fromLabel,
+    role,
+    body: body ?? '',
+    media_url: mediaUrl,
+    model,
+    is_self_chat: Boolean(isSelfChat),
+    ts: Number(ts) || Date.now()
+  };
+  if (userId !== null && userId !== undefined) payload.user_id = Number(userId);
+
   const { data, error } = await supabase
     .from('valtry_messages')
-    .upsert({
-      id: msgId,
-      chat_hash: chatHash,
-      from_label: fromLabel,
-      role,
-      body: body ?? '',
-      media_url: mediaUrl,
-      model,
-      is_self_chat: Boolean(isSelfChat),
-      ts: Number(ts) || Date.now()
-    }, { onConflict: 'id' })
+    .upsert(payload, { onConflict: 'id' })
     .select()
     .single();
 
@@ -86,7 +119,7 @@ export async function saveMessageToSupabase({
   return data;
 }
 
-export async function getMessagesFromSupabase({ chatHash = null, limit = 100 } = {}) {
+export async function getMessagesFromSupabase({ userId = null, chatHash = null, limit = 100 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return [];
 
@@ -96,6 +129,9 @@ export async function getMessagesFromSupabase({ chatHash = null, limit = 100 } =
     .order('ts', { ascending: true })
     .limit(Math.min(Number(limit) || 100, 500));
 
+  if (userId !== null && userId !== undefined) {
+    query = query.eq('user_id', Number(userId));
+  }
   if (chatHash) {
     query = query.eq('chat_hash', chatHash);
   }
@@ -108,11 +144,14 @@ export async function getMessagesFromSupabase({ chatHash = null, limit = 100 } =
   return data || [];
 }
 
-export async function deleteMessagesFromSupabase(chatHash = null) {
+export async function deleteMessagesFromSupabase({ userId = null, chatHash = null } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return false;
 
   let query = supabase.from('valtry_messages').delete();
+  if (userId !== null && userId !== undefined) {
+    query = query.eq('user_id', Number(userId));
+  }
   if (chatHash) {
     query = query.eq('chat_hash', chatHash);
   } else {
@@ -130,20 +169,23 @@ export async function deleteMessagesFromSupabase(chatHash = null) {
 /**
  * Pending messages persistence in Supabase (`valtry_pending_messages`)
  */
-export async function savePendingToSupabase({ id, chatHash, fromLabel = null, body = '', ts = Date.now() }) {
+export async function savePendingToSupabase({ id, userId = null, chatHash, fromLabel = null, body = '', ts = Date.now() }) {
   const supabase = getSupabaseAdmin();
   if (!supabase || !chatHash) return null;
 
   const pendingId = String(id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const payload = {
+    id: pendingId,
+    chat_hash: chatHash,
+    from_label: fromLabel,
+    body: body ?? '',
+    ts: Number(ts) || Date.now()
+  };
+  if (userId !== null && userId !== undefined) payload.user_id = Number(userId);
+
   const { data, error } = await supabase
     .from('valtry_pending_messages')
-    .upsert({
-      id: pendingId,
-      chat_hash: chatHash,
-      from_label: fromLabel,
-      body: body ?? '',
-      ts: Number(ts) || Date.now()
-    }, { onConflict: 'id' })
+    .upsert(payload, { onConflict: 'id' })
     .select()
     .single();
 
@@ -154,16 +196,21 @@ export async function savePendingToSupabase({ id, chatHash, fromLabel = null, bo
   return data;
 }
 
-export async function getPendingFromSupabase(limit = 100) {
+export async function getPendingFromSupabase(userId = null, limit = 100) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return [];
 
-  const { data, error } = await supabase
+  let query = supabase
     .from('valtry_pending_messages')
     .select('*')
     .order('ts', { ascending: false })
     .limit(limit);
 
+  if (userId !== null && userId !== undefined) {
+    query = query.eq('user_id', Number(userId));
+  }
+
+  const { data, error } = await query;
   if (error) {
     console.warn('[Supabase Store] getPending error:', error.message);
     return [];
@@ -171,15 +218,20 @@ export async function getPendingFromSupabase(limit = 100) {
   return data || [];
 }
 
-export async function deletePendingForChatFromSupabase(chatHash) {
+export async function deletePendingForChatFromSupabase({ chatHash, userId = null }) {
   const supabase = getSupabaseAdmin();
   if (!supabase || !chatHash) return false;
 
-  const { error } = await supabase
+  let query = supabase
     .from('valtry_pending_messages')
     .delete()
     .eq('chat_hash', chatHash);
 
+  if (userId !== null && userId !== undefined) {
+    query = query.eq('user_id', Number(userId));
+  }
+
+  const { error } = await query;
   if (error) {
     console.warn('[Supabase Store] deletePending error:', error.message);
     return false;

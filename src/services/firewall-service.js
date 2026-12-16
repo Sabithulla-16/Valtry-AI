@@ -38,10 +38,28 @@ export function computeChatHash(chatJid) {
  * chatHash -> JID reverse map, and runtime settings.
  * Rebuilt from the client on every handshake.
  */
-export async function hydrateFirewallFromSupabase() {
+let activeOwnerUserId = null;
+
+export function setActiveOwnerUserId(userId) {
+  if (userId !== null && userId !== undefined) {
+    activeOwnerUserId = Number(userId);
+  }
+}
+
+export function getActiveOwnerUserId() {
+  return activeOwnerUserId;
+}
+
+export async function hydrateFirewallFromSupabase(userId = null) {
   if (!isSupabaseEnabled()) return;
   try {
-    const contacts = await getContactsFromSupabase();
+    const contacts = await getContactsFromSupabase(userId);
+    if (userId !== null && userId !== undefined) {
+      setActiveOwnerUserId(userId);
+      whitelist.clear();
+      blockList.clear();
+      chatHashToJidMap.clear();
+    }
     for (const c of contacts) {
       if (!c.chat_hash) continue;
       if (c.jid) chatHashToJidMap.set(String(c.chat_hash), String(c.jid));
@@ -128,7 +146,7 @@ export function isBlocked(chatHash) {
   return blockList.has(String(chatHash));
 }
 
-export function approveContact(chatHash, jid) {
+export function approveContact(chatHash, jid, userId = activeOwnerUserId) {
   if (!chatHash) return;
   const hashStr = String(chatHash);
   whitelist.add(hashStr);
@@ -138,18 +156,20 @@ export function approveContact(chatHash, jid) {
   }
   upsertContactInSupabase({
     chatHash: hashStr,
+    userId,
     jid: jid || chatHashToJidMap.get(hashStr) || null,
     state: 'approved'
   }).catch(() => {});
 }
 
-export function blockContact(chatHash) {
+export function blockContact(chatHash, userId = activeOwnerUserId) {
   if (!chatHash) return;
   const hashStr = String(chatHash);
   whitelist.delete(hashStr);
   blockList.add(hashStr);
   upsertContactInSupabase({
     chatHash: hashStr,
+    userId,
     jid: chatHashToJidMap.get(hashStr) || null,
     state: 'blocked'
   }).catch(() => {});

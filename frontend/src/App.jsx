@@ -14,9 +14,7 @@ import TelemetryTab from './components/tabs/TelemetryTab';
 import SettingsTab from './components/tabs/SettingsTab';
 
 import { API_BASE_URL, api, getAccessToken, clearTokens } from './api';
-import { getSocket, subscribeSocketEvent, emitHandshake, emitCommand, emitPrompt, emitSend, refreshSocketAuth } from './socket';
-import { db, setSetting, getHandshakePayload } from './db';
-import { encryptString, safeDecryptString } from './vault';
+import { getSocket, subscribeSocketEvent, emitCommand, emitPrompt, emitSend, refreshSocketAuth } from './socket';
 
 const SECTION_BADGES = {
   overview: { short: 'Overview', full: 'Overview Dashboard' },
@@ -30,8 +28,6 @@ const SECTION_BADGES = {
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(() => {
-    const saved = localStorage.getItem('valtry_theme');
-    if (saved) return saved === 'dark';
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
 
@@ -57,10 +53,8 @@ export default function App() {
   useEffect(() => {
     if (darkMode) {
       document.documentElement.classList.add('dark');
-      localStorage.setItem('valtry_theme', 'dark');
     } else {
       document.documentElement.classList.remove('dark');
-      localStorage.setItem('valtry_theme', 'light');
     }
   }, [darkMode]);
 
@@ -164,12 +158,15 @@ export default function App() {
   };
 
   useEffect(() => {
-    refreshWhatsAppStatus();
-  }, []);
+    if (adminUser) {
+      refreshWhatsAppStatus();
+    }
+  }, [adminUser]);
 
-  // Setup Socket.IO Subscriptions strictly conforming to contract:
+  // Setup Socket.IO Subscriptions when authenticated:
   // Server -> Client: qr, status, message, pending, reply, sent, error, health
   useEffect(() => {
+    if (!adminUser) return;
     const socket = getSocket();
 
     const onConnect = () => setSocketConnected(true);
@@ -201,49 +198,33 @@ export default function App() {
       }
     });
 
-    const unsubPending = subscribeSocketEvent('pending', async (data) => {
-      try {
-        await db.pending.put(data);
-        showToast(`New access request from ${data.from || 'Unknown'}`, 'info');
-      } catch (err) {
-        console.warn('[Dexie] Failed to store pending item:', err);
-      }
+    const unsubPending = subscribeSocketEvent('pending', (data) => {
+      showToast(`New access request from ${data.from || 'Unknown'}`, 'info');
     });
 
     const unsubMessage = subscribeSocketEvent('message', async (data) => {
       try {
         if (!data || !data.chatHash) return;
 
-        // 1. Encrypt inbound message body before writing to Dexie - never store plaintext in IndexedDB
-        const { ciphertext, iv } = await encryptString(data.body || '');
-        await db.messages.put({
-          id: data.id || `msg-${Date.now()}`,
-          chatHash: data.chatHash,
-          role: 'user',
-          ciphertext,
-          iv,
-          ts: data.ts || Date.now()
-        });
-
         showToast(`Inbound message from ${data.from || data.chatHash.slice(0, 8)}`, 'info');
 
-        // 2. Build the AI context window client-side
-        // Fetch last N decrypted messages for this chat
-        const history = await db.messages.where('chatHash').equals(data.chatHash).sortBy('ts');
-        const contextWindow = history.slice(-10);
-        const decryptedMessages = [];
-
-        for (const m of contextWindow) {
-          const res = await safeDecryptString(m.ciphertext, m.iv);
-          if (!res.error) {
-            decryptedMessages.push({
-              role: m.role || 'user',
-              content: res.text
-            });
-          }
+        // Fetch recent chat history from Supabase via API
+        let contextMessages = [];
+        try {
+          const histRes = await api(`/data/messages?chatHash=${encodeURIComponent(data.chatHash)}&limit=10`);
+          const rows = Array.isArray(histRes.data) ? histRes.data : [];
+          contextMessages = rows.map((m) => ({
+            role: m.role || 'user',
+            content: m.body || ''
+          }));
+        } catch {
+          contextMessages = [{ role: 'user', content: data.body || '' }];
         }
 
-        // 3. Emit prompt to server: pure input -> output
+        if (contextMessages.length === 0) {
+          contextMessages = [{ role: 'user', content: data.body || '' }];
+        }
+
         const correlationId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         activePromptsRef.current.set(correlationId, {
           chatHash: data.chatHash,
@@ -253,11 +234,11 @@ export default function App() {
         emitPrompt({
           correlationId,
           chatHash: data.chatHash,
-          messages: decryptedMessages,
+          messages: contextMessages,
           hasMedia: Boolean(data.media)
         });
       } catch (err) {
-        console.warn('[Vault] Failed to process inbound message:', err);
+        console.warn('[Relay] Failed to process inbound message:', err);
       }
     });
 
@@ -268,23 +249,10 @@ export default function App() {
         const chatHash = tracked?.chatHash || data.chatHash;
 
         if (!chatHash) {
-          console.warn('[Vault] Reply received without corresponding chatHash:', data);
+          console.warn('[Relay] Reply received without corresponding chatHash:', data);
           return;
         }
 
-        // 1. Encrypt assistant reply before writing to Dexie - never store plaintext in IndexedDB
-        const { ciphertext, iv } = await encryptString(data.text || '');
-        await db.messages.put({
-          id: `reply-${data.correlationId}`,
-          chatHash,
-          role: 'assistant',
-          ciphertext,
-          iv,
-          ts: Date.now(),
-          model: data.model
-        });
-
-        // 2. Dispatch send to WhatsApp (or simulated in dryRun)
         emitSend({
           chatHash,
           body: data.text
@@ -292,7 +260,7 @@ export default function App() {
 
         activePromptsRef.current.delete(data.correlationId);
       } catch (err) {
-        console.warn('[Vault] Failed to process assistant reply:', err);
+        console.warn('[Relay] Failed to process assistant reply:', err);
       }
     });
 
@@ -333,14 +301,15 @@ export default function App() {
       unsubError();
       unsubHealth();
     };
-  }, []);
+  }, [adminUser]);
 
   const handleToggleDryRun = async (newVal) => {
     try {
-      await setSetting('dryRun', newVal);
+      await api('/config/whatsapp', {
+        method: 'PATCH',
+        body: JSON.stringify({ whatsappDryRun: newVal })
+      });
       setDryRun(newVal);
-      const payload = await getHandshakePayload();
-      emitHandshake(payload);
       showToast(`Dry Run mode set to ${newVal ? 'ON (Simulated)' : 'OFF (Live Replies)'}`, 'info');
     } catch (err) {
       showToast(err.message || 'Failed to toggle dry run', 'error');
