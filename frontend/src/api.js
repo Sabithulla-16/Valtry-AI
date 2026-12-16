@@ -1,3 +1,5 @@
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+
 let accessToken = localStorage.getItem('valtry_access_token') || '';
 let refreshToken = localStorage.getItem('valtry_refresh_token') || '';
 
@@ -24,11 +26,11 @@ export async function api(path, options = {}) {
     headers['Authorization'] = `Bearer ${accessToken}`;
   }
 
-  let response = await fetch(`/api/v1${path}`, { ...options, headers });
+  let response = await fetch(`${API_BASE_URL}/api/v1${path}`, { ...options, headers });
 
   if (response.status === 401 && refreshToken) {
     try {
-      const refreshRes = await fetch('/api/v1/auth/refresh', {
+      const refreshRes = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken })
@@ -37,7 +39,7 @@ export async function api(path, options = {}) {
       if (refreshData.success && refreshData.data?.accessToken) {
         setTokens(refreshData.data.accessToken, refreshData.data.refreshToken);
         headers['Authorization'] = `Bearer ${refreshData.data.accessToken}`;
-        response = await fetch(`/api/v1${path}`, { ...options, headers });
+        response = await fetch(`${API_BASE_URL}/api/v1${path}`, { ...options, headers });
       } else {
         clearTokens();
       }

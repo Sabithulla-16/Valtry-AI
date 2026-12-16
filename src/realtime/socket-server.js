@@ -1,7 +1,39 @@
 import { Server } from 'socket.io';
 import { validateAccessToken } from '../services/auth-service.js';
+import {
+  applyHandshake,
+  approveContact,
+  blockContact,
+  getJidByChatHash,
+  getFirewallSettings,
+  updateFirewallSettings
+} from '../services/firewall-service.js';
+import { routeAI } from '../model-router.js';
+import { getWhatsAppStatus, sendOutgoingMessage } from '../services/whatsapp-service.js';
+import { getAiConfig } from '../services/runtime-config-service.js';
+import { config } from '../config.js';
+import { isSupabaseEnabled } from '../supabase.js';
+import {
+  saveMessageToSupabase,
+  deletePendingForChatFromSupabase
+} from '../services/supabase-store.js';
 
 let ioInstance = null;
+
+export function getConnectedSocketCount() {
+  return ioInstance?.sockets?.sockets?.size || 0;
+}
+
+function getCurrentStatus() {
+  const wa = getWhatsAppStatus();
+  const fw = getFirewallSettings();
+  return {
+    connected: Boolean(wa.connected),
+    model: fw.model,
+    dryRun: Boolean(fw.dryRun),
+    uptime: Math.floor(process.uptime())
+  };
+}
 
 export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
   if (ioInstance) return ioInstance;
@@ -16,7 +48,7 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
     pingTimeout: 20000
   });
 
-  // Authentication middleware
+  // Authentication middleware: reject any connection without valid auth token
   io.use((socket, next) => {
     const token =
       socket.handshake.auth?.token ||
@@ -37,22 +69,137 @@ export function initializeSocketServer(httpServer, corsOrigins = ['*']) {
   });
 
   io.on('connection', (socket) => {
-    // Rooms subscription
-    socket.on('dashboard.subscribe', () => {
-      socket.join('dashboard');
-    });
+    // Helper to guard events against unauthenticated sockets
+    const requireAuth = (handler) => {
+      return async (...args) => {
+        if (!socket.user) {
+          socket.emit('error', { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        return handler(...args);
+      };
+    };
 
-    socket.on('whatsapp.subscribe', () => {
-      socket.join('whatsapp');
-    });
+    // Client -> Server: handshake
+    // Atomically replaces server's in-RAM whitelist, block list, and chatHash -> JID reverse map.
+    socket.on('handshake', requireAuth((data = {}) => {
+      applyHandshake(data);
+      socket.emit('status', getCurrentStatus());
+    }));
 
-    socket.on('contacts.subscribe', () => {
-      socket.join('contacts');
-    });
+    // Client -> Server: approve
+    socket.on('approve', requireAuth(({ chatHash, jid } = {}) => {
+      if (!chatHash) {
+        socket.emit('error', { code: 'INVALID_PAYLOAD', message: 'chatHash is required for approve' });
+        return;
+      }
+      approveContact(chatHash, jid);
+      if (isSupabaseEnabled()) {
+        deletePendingForChatFromSupabase(chatHash).catch(() => {});
+      }
+    }));
 
-    socket.on('system.ping', () => {
-      socket.emit('system.pong', { timestamp: Date.now() });
-    });
+    // Client -> Server: block
+    socket.on('block', requireAuth(({ chatHash } = {}) => {
+      if (!chatHash) {
+        socket.emit('error', { code: 'INVALID_PAYLOAD', message: 'chatHash is required for block' });
+        return;
+      }
+      blockContact(chatHash);
+    }));
+
+    // Client -> Server: send
+    socket.on('send', requireAuth(async ({ chatHash, body } = {}) => {
+      if (!chatHash || !body) {
+        socket.emit('error', { code: 'INVALID_PAYLOAD', message: 'chatHash and body are required to send' });
+        return;
+      }
+
+      const jid = getJidByChatHash(chatHash);
+      if (!jid) {
+        socket.emit('error', { code: 'UNKNOWN_CHAT', message: 'Chat hash not recognized in reverse map' });
+        return;
+      }
+
+      const fw = getFirewallSettings();
+      if (fw.dryRun) {
+        console.log(`[DRY RUN] Would send to ${jid}: ${body}`);
+        socket.emit('sent', { id: `sim-${Date.now()}` });
+        return;
+      }
+
+      try {
+        const sent = await sendOutgoingMessage(jid, body);
+        const sentId = sent?.key?.id || `msg-${Date.now()}`;
+        if (isSupabaseEnabled()) {
+          saveMessageToSupabase({
+            id: sentId,
+            chatHash,
+            fromLabel: 'Valtry AI',
+            role: 'assistant',
+            body,
+            ts: Date.now()
+          }).catch(() => {});
+        }
+        socket.emit('sent', { id: sentId });
+      } catch (err) {
+        socket.emit('error', { code: 'SEND_FAILED', message: err.message });
+      }
+    }));
+
+    // Client -> Server: prompt
+    // Calls routeAI and emits reply with matching correlationId. Stores nothing after emitting.
+    socket.on('prompt', requireAuth(async ({ correlationId, chatHash, messages, hasMedia, systemPrompt } = {}) => {
+      if (!correlationId || !Array.isArray(messages)) {
+        socket.emit('error', { code: 'INVALID_PAYLOAD', message: 'correlationId and messages array are required' });
+        return;
+      }
+
+      try {
+        const ai = getAiConfig();
+        const activeSystemPrompt = (
+          (typeof systemPrompt === 'string' && systemPrompt.trim()) ||
+          ai?.systemPrompt ||
+          config.systemPrompt ||
+          ''
+        ).trim();
+
+        let finalMessages = [...messages];
+        const existingSystemIdx = finalMessages.findIndex((m) => m && m.role === 'system');
+        if (existingSystemIdx >= 0) {
+          if (!finalMessages[existingSystemIdx].content && activeSystemPrompt) {
+            finalMessages[existingSystemIdx] = { role: 'system', content: activeSystemPrompt };
+          }
+        } else if (activeSystemPrompt) {
+          finalMessages.unshift({ role: 'system', content: activeSystemPrompt });
+        }
+
+        const result = await routeAI({ messages: finalMessages, hasMedia: Boolean(hasMedia) });
+        socket.emit('reply', {
+          correlationId,
+          text: result.text,
+          model: result.model
+        });
+      } catch (err) {
+        socket.emit('error', { code: 'AI_FAILED', message: err.message });
+      }
+    }));
+
+    // Client -> Server: command
+    // command "status" replies with the status event.
+    // command "reset" is handled client-side only; server ignores it.
+    socket.on('command', requireAuth(({ type, payload } = {}) => {
+      if (type === 'status') {
+        socket.emit('status', getCurrentStatus());
+      } else if (type === 'model') {
+        if (payload?.model || typeof payload === 'string') {
+          updateFirewallSettings({ model: payload?.model || payload });
+        }
+        socket.emit('status', getCurrentStatus());
+      } else if (type === 'reset') {
+        // Handled client-side only; server ignores it.
+      }
+    }));
   });
 
   ioInstance = io;

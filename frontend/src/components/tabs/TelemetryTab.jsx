@@ -2,162 +2,197 @@ import React, { useState, useEffect } from 'react';
 import { 
   Activity, 
   Clock, 
-  RefreshCw
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  AlertOctagon,
+  Flame,
+  CheckCircle2,
+  TrendingUp,
+  Zap,
+  WifiOff
 } from 'lucide-react';
-import { api } from '../../api';
+import { db } from '../../db';
 
-export default function TelemetryTab({ onShowToast }) {
-  const [logs, setLogs] = useState([]);
+export default function TelemetryTab({ healthData = {}, autoPauseInfo = {}, onShowToast }) {
+  const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [filterAction, setFilterAction] = useState('ALL');
-  const [systemMetrics, setSystemMetrics] = useState({
-    incoming: 0,
-    successes: 0,
-    failures: 0,
-    fallbacks: 0
-  });
 
-  const fetchTelemetry = async () => {
+  const warmupDay = healthData.warmupDay || 1;
+  const deliveryRate = healthData.deliveryRate !== undefined ? healthData.deliveryRate : 1.0;
+  const disconnectRate = healthData.disconnectRate !== undefined ? healthData.disconnectRate : 0;
+  const failedRate = healthData.failedRate !== undefined ? healthData.failedRate : 0;
+  const isPaused = Boolean(autoPauseInfo.isPaused);
+
+  // Rate cap calculation matching 7-day warmup config (Day 1=20, growthFactor=1.8)
+  const getRateCap = (day) => {
+    if (day <= 1) return '20 msgs / day';
+    if (day === 2) return '36 msgs / day';
+    if (day === 3) return '65 msgs / day';
+    if (day === 4) return '117 msgs / day';
+    if (day === 5) return '210 msgs / day';
+    if (day === 6) return '378 msgs / day';
+    return '1500 msgs / day (Normal)';
+  };
+
+  const loadLocalActivity = async () => {
     try {
       setLoading(true);
-      const [activityRes, infoRes] = await Promise.all([
-        api('/dashboard/activity?limit=100').catch(() => ({ data: [] })),
-        api('/system/info').catch(() => ({ data: {} }))
-      ]);
-
-      const raw = activityRes.data?.items || activityRes.data || [];
-      setLogs(Array.isArray(raw) ? raw : []);
-
-      if (infoRes.data?.metrics) {
-        setSystemMetrics({
-          incoming: infoRes.data.metrics.incomingMessages || 0,
-          successes: infoRes.data.metrics.aiSuccesses || 0,
-          failures: infoRes.data.metrics.aiFailures || 0,
-          fallbacks: infoRes.data.metrics.fallbacksUsed || 0
-        });
-      }
+      const msgs = await db.messages.orderBy('ts').reverse().limit(30).toArray();
+      setMessages(msgs);
     } catch (err) {
-      console.warn('Failed to fetch telemetry:', err);
+      console.warn('Could not load local activity events:', err);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchTelemetry();
+    loadLocalActivity();
   }, []);
-
-  const filteredLogs = (Array.isArray(logs) ? logs : []).filter(l => {
-    if (filterAction === 'ALL') return true;
-    return (l.action || '').toLowerCase().split(/[^a-z0-9]+/).includes(filterAction.toLowerCase());
-  });
 
   return (
     <div className="space-y-6">
       
-      {/* Metrics Banner (Responsive 2x2 on mobile, 4 in row on desktop) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <div className="clay-card p-4 sm:p-5">
-          <p className="text-xs font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>Incoming Messages</p>
-          <p className="text-xl sm:text-2xl font-bold mt-1 tracking-tight" style={{ color: 'var(--text-primary)' }}>{systemMetrics.incoming}</p>
+      {/* Prominent Auto-Paused Banner if Critical Health Condition Triggered */}
+      {isPaused && (
+        <div className="clay-card p-5 sm:p-6 border-2 border-red-500 bg-red-500/10 text-red-500 shadow-lg">
+          <div className="flex items-start gap-4">
+            <div className="w-10 h-10 rounded-2xl flex items-center justify-center flex-shrink-0 bg-red-500/20 text-red-500">
+              <AlertOctagon className="w-6 h-6 animate-pulse" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-base sm:text-lg text-red-500">
+                  OUTBOUND MESSAGING AUTO-PAUSED
+                </h3>
+                <span className="px-2 py-0.5 rounded-full bg-red-500 text-white font-mono text-[10px] font-bold uppercase">
+                  Protective Lock
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm mt-1 font-medium leading-relaxed opacity-95">
+                {autoPauseInfo.message || 'Critical health degradation or double-tick delivery collapse detected.'}
+              </p>
+              <p className="text-[11px] mt-2 font-mono opacity-80">
+                Anti-ban protection has suspended outbound message dispatch to prevent automated carrier/Meta account banning. Reconnection throttling is active.
+              </p>
+            </div>
+          </div>
         </div>
-        <div className="clay-card p-4 sm:p-5">
-          <p className="text-xs font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>AI Successes</p>
-          <p className="text-xl sm:text-2xl font-bold mt-1 tracking-tight text-emerald" style={{ color: 'var(--emerald)' }}>{systemMetrics.successes}</p>
+      )}
+
+      {/* Anti-Ban Health & Warm-Up Panel Fed by Health Socket Event */}
+      <div className="clay-card p-6">
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-5 h-5 text-emerald" style={{ color: 'var(--emerald)' }} />
+            <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+              Anti-Ban & Warm-Up Health Monitor
+            </h3>
+          </div>
+          <span className={`clay-badge ${isPaused ? 'clay-badge-danger' : 'clay-badge-emerald'}`}>
+            {isPaused ? 'AUTO-PAUSED' : 'Operational'}
+          </span>
         </div>
-        <div className="clay-card p-4 sm:p-5">
-          <p className="text-xs font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>Fallback Cascades</p>
-          <p className="text-xl sm:text-2xl font-bold mt-1 tracking-tight text-amber" style={{ color: 'var(--amber)' }}>{systemMetrics.fallbacks}</p>
-        </div>
-        <div className="clay-card p-4 sm:p-5">
-          <p className="text-xs font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>Failed Completions</p>
-          <p className="text-xl sm:text-2xl font-bold mt-1 tracking-tight text-rose" style={{ color: 'var(--rose)' }}>{systemMetrics.failures}</p>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Warm-Up Day */}
+          <div className="p-4 rounded-2xl border border-subtle bg-surface" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+            <div className="flex items-center justify-between text-xs text-secondary mb-1">
+              <span>Warm-Up Progress</span>
+              <Flame className="w-3.5 h-3.5 text-amber" />
+            </div>
+            <p className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              Day {warmupDay} <span className="text-xs text-secondary font-normal">/ 7</span>
+            </p>
+            <p className="text-[11px] text-tertiary mt-1">
+              {warmupDay >= 7 ? 'Full Capacity Graduated' : '7-Day Ramp-Up Active'}
+            </p>
+          </div>
+
+          {/* Current Rate Cap */}
+          <div className="p-4 rounded-2xl border border-subtle bg-surface" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+            <div className="flex items-center justify-between text-xs text-secondary mb-1">
+              <span>Current Rate Cap</span>
+              <TrendingUp className="w-3.5 h-3.5 text-accent" />
+            </div>
+            <p className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--accent)' }}>
+              {getRateCap(warmupDay).split(' ')[0]} <span className="text-xs font-normal">msgs/day</span>
+            </p>
+            <p className="text-[11px] text-tertiary mt-1">
+              Adaptive pacing limit
+            </p>
+          </div>
+
+          {/* Delivery Rate */}
+          <div className="p-4 rounded-2xl border border-subtle bg-surface" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+            <div className="flex items-center justify-between text-xs text-secondary mb-1">
+              <span>Delivery Rate</span>
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald" />
+            </div>
+            <p className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: deliveryRate < 0.6 ? 'var(--rose)' : 'var(--emerald)' }}>
+              {(deliveryRate * 100).toFixed(1)}%
+            </p>
+            <p className="text-[11px] text-tertiary mt-1">
+              Double-tick ACK ratio
+            </p>
+          </div>
+
+          {/* Disconnect Rate */}
+          <div className="p-4 rounded-2xl border border-subtle bg-surface" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+            <div className="flex items-center justify-between text-xs text-secondary mb-1">
+              <span>Disconnect Rate</span>
+              <WifiOff className="w-3.5 h-3.5 text-secondary" />
+            </div>
+            <p className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              {disconnectRate} <span className="text-xs font-normal">/ hr</span>
+            </p>
+            <p className="text-[11px] text-tertiary mt-1">
+              Socket drops this hour
+            </p>
+          </div>
         </div>
       </div>
 
-      {/* Audit Log Table Card */}
+      {/* Local Blind Relay Event Stream */}
       <div className="clay-card p-6">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-6">
-          <div className="flex items-center gap-2.5">
-            <Activity className="w-5 h-5 text-accent" style={{ color: 'var(--accent)' }} />
-            <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>Audit Trail & Event Log</h3>
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-accent" />
+            <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>Local Relay Event Stream</h3>
           </div>
-
-          <div className="flex items-center gap-3">
-            {/* Custom Styled Dropdown Area */}
-            <div className="relative min-w-[150px]">
-              <select
-                value={filterAction}
-                onChange={(e) => setFilterAction(e.target.value)}
-                className="clay-select text-xs font-semibold"
-              >
-                <option value="ALL">All Actions</option>
-                <option value="whatsapp">WhatsApp Events</option>
-                <option value="ai">AI Pipeline</option>
-                <option value="contact">Contacts</option>
-                <option value="config">Config Updates</option>
-                <option value="auth">Auth & Security</option>
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={fetchTelemetry}
-              disabled={loading}
-              className="clay-btn-base btn-size-md clay-btn-secondary text-xs flex-shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={loadLocalActivity}
+            disabled={loading}
+            className="clay-btn-base btn-size-sm clay-btn-secondary text-xs flex items-center gap-1"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
         </div>
 
-        {/* Responsive Audit Table Container */}
-        <div className="overflow-x-auto rounded-xl border border-subtle" style={{ borderColor: 'var(--border-subtle)', boxShadow: 'var(--clay-shadow-inset)' }}>
-          <table className="w-full text-left text-xs min-w-[620px]">
-            <thead>
-              <tr className="border-b border-subtle bg-subtle/50 text-secondary" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                <th className="py-3 px-4 font-bold">Action</th>
-                <th className="py-3 px-4 font-bold">Actor / Role</th>
-                <th className="py-3 px-4 font-bold">Details</th>
-                <th className="py-3 px-4 font-bold text-right">Timestamp</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-subtle" style={{ borderColor: 'var(--border-subtle)' }}>
-              {filteredLogs.length === 0 ? (
-                <tr>
-                  <td colSpan="4" className="py-10 text-center text-secondary font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {loading ? 'Loading audit trail...' : 'No audit events found.'}
-                  </td>
-                </tr>
-              ) : (
-                filteredLogs.map((log, idx) => (
-                  <tr key={idx} className="hover:bg-subtle/50 transition-colors">
-                    <td className="py-3.5 px-4 font-mono font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {log.action}
-                    </td>
-                    <td className="py-3.5 px-4 font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>
-                      {log.actor || 'system'}
-                    </td>
-                    <td className="py-3.5 px-4 font-mono text-[11px] text-secondary truncate max-w-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {log.details ? JSON.stringify(log.details) : '—'}
-                    </td>
-                    <td className="py-3.5 px-4 text-right text-secondary text-[11px] font-mono whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                      {(log.createdAt || log.created_at) ? new Date(log.createdAt || log.created_at).toLocaleString(undefined, {
-                        year: 'numeric',
-                        month: 'short',
-                        day: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit'
-                      }) : '—'}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        {messages.length === 0 ? (
+          <p className="text-xs text-secondary text-center py-8">
+            No local relay activity recorded yet. Inbound and outbound turns will display here.
+          </p>
+        ) : (
+          <div className="divide-y divide-subtle" style={{ borderColor: 'var(--border-subtle)' }}>
+            {messages.map((m) => (
+              <div key={m.id} className="py-2.5 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2.5">
+                  <span className={`w-2 h-2 rounded-full ${m.role === 'user' ? 'bg-accent' : 'bg-emerald'}`} />
+                  <span className="font-bold">{m.role === 'user' ? 'Inbound WhatsApp Message' : 'Outbound AI Response'}</span>
+                  <span className="font-mono text-[10px] text-secondary">({m.chatHash?.slice(0, 8)}...)</span>
+                </div>
+                <div className="flex items-center gap-3 text-secondary text-[11px]">
+                  {m.model && <span className="font-mono text-[10px] bg-subtle px-1.5 py-0.5 rounded">{m.model}</span>}
+                  <span>{new Date(m.ts).toLocaleTimeString()}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
     </div>

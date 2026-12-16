@@ -1,26 +1,53 @@
 import { getSocketIO } from './socket-server.js';
 
-export function emitSocketEvent(eventName, payload) {
-  try {
-    const io = getSocketIO();
-    if (!io) return;
+/**
+ * Server -> Client event emitters conforming strictly to the contract:
+ * - qr { qr }
+ * - status { connected, model, dryRun, uptime }
+ * - message { id, chatHash, from, body, media?, ts }
+ * - pending { id, from, body, ts }
+ * - reply { correlationId, text, model }
+ * - sent { id }
+ * - error { code, message }
+ * - health { disconnectRate, failedRate, deliveryRate, warmupDay }
+ */
 
-    const envelope = {
-      event: eventName,
-      data: payload,
-      timestamp: new Date().toISOString()
-    };
+export function emitQr(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('qr', payload);
+}
 
-    io.emit(eventName, envelope);
+export function emitStatus(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('status', payload);
+}
 
-    if (eventName.startsWith('whatsapp.')) {
-      io.to('whatsapp').emit(eventName, envelope);
-    } else if (eventName.startsWith('contact.')) {
-      io.to('contacts').emit(eventName, envelope);
-    } else if (eventName.startsWith('dashboard.') || eventName === 'dashboard.statistics.updated') {
-      io.to('dashboard').emit(eventName, envelope);
-    }
-  } catch (error) {
-    console.warn(`[Socket.IO] Error emitting event ${eventName}:`, error.message);
-  }
+export function emitMessage(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('message', payload);
+}
+
+export function emitPending(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('pending', payload);
+}
+
+export function emitReply(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('reply', payload);
+}
+
+export function emitSent(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('sent', payload);
+}
+
+export function emitError(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('error', payload);
+}
+
+export function emitHealth(payload) {
+  const io = getSocketIO();
+  if (io) io.emit('health', payload);
 }

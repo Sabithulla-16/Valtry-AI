@@ -32,7 +32,8 @@ authRouter.post('/setup', requireFields(['username', 'password', 'setupSecret'])
       username: req.body.username,
       password: req.body.password,
       setupSecret: req.body.setupSecret,
-      ipAddress: req.ip
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent')
     });
     res.status(201).json({
       success: true,

@@ -1,0 +1,107 @@
+-- Valtry WhatsApp AI - Supabase Database & Storage Schema
+-- Run this in your Supabase SQL Editor before deploying to Render.
+
+-- 1. Admin Credentials (single-admin / multi-user auth)
+CREATE TABLE IF NOT EXISTS public.valtry_admin_credentials (
+  id BIGINT PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 2. Auth Sessions (access & refresh tokens)
+CREATE TABLE IF NOT EXISTS public.valtry_sessions (
+  id BIGINT PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES public.valtry_admin_credentials(id) ON DELETE CASCADE,
+  token_hash TEXT UNIQUE NOT NULL,
+  refresh_hash TEXT UNIQUE NOT NULL,
+  expires_at BIGINT NOT NULL,
+  refresh_expires_at BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_valtry_sessions_token_hash ON public.valtry_sessions (token_hash);
+CREATE INDEX IF NOT EXISTS idx_valtry_sessions_refresh_hash ON public.valtry_sessions (refresh_hash);
+
+-- 3. Runtime Configuration (AI, WhatsApp, Response, API categories)
+CREATE TABLE IF NOT EXISTS public.valtry_runtime_config (
+  category TEXT PRIMARY KEY,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4. Contacts & Firewall State
+CREATE TABLE IF NOT EXISTS public.valtry_contacts (
+  chat_hash TEXT PRIMARY KEY,
+  jid TEXT,
+  name TEXT,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('approved', 'blocked', 'pending')),
+  is_self_chat BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_valtry_contacts_state ON public.valtry_contacts (state);
+
+-- 5. Conversation Messages (includes self-chat & approved contacts)
+CREATE TABLE IF NOT EXISTS public.valtry_messages (
+  id TEXT PRIMARY KEY,
+  chat_hash TEXT NOT NULL,
+  from_label TEXT,
+  role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+  body TEXT,
+  media_url TEXT,
+  model TEXT,
+  is_self_chat BOOLEAN NOT NULL DEFAULT FALSE,
+  ts BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_valtry_messages_chat_ts ON public.valtry_messages (chat_hash, ts DESC);
+
+-- 6. Pending Unapproved Messages
+CREATE TABLE IF NOT EXISTS public.valtry_pending_messages (
+  id TEXT PRIMARY KEY,
+  chat_hash TEXT NOT NULL,
+  from_label TEXT,
+  body TEXT,
+  ts BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_valtry_pending_ts ON public.valtry_pending_messages (ts DESC);
+
+-- 7. Baileys WhatsApp Auth State (keeps WhatsApp linked across Render restarts)
+CREATE TABLE IF NOT EXISTS public.valtry_whatsapp_auth (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 8. Audit Logs
+CREATE TABLE IF NOT EXISTS public.valtry_audit_logs (
+  id BIGSERIAL PRIMARY KEY,
+  action TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT 'admin',
+  details JSONB,
+  ip_address TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_valtry_audit_created_at ON public.valtry_audit_logs (created_at DESC);
+
+-- 9. Telemetry Metrics
+CREATE TABLE IF NOT EXISTS public.valtry_metrics (
+  id BIGSERIAL PRIMARY KEY,
+  metric_type TEXT NOT NULL,
+  metadata JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_valtry_metrics_created_at ON public.valtry_metrics (created_at DESC);
+
+-- 10. Storage Bucket for Media (valtry-media)
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('valtry-media', 'valtry-media', false)
+ON CONFLICT (id) DO NOTHING;

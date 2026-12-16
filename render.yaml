@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: valtry-whatsapp-ai-backend
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: node src/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: GROQ_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: valtry-media
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: WHATSAPP_ENABLED
+        value: "true"
+      - key: WHATSAPP_DRY_RUN
+        value: "false"
+      - key: CHAT_HASH_KEY
+        generateValue: true

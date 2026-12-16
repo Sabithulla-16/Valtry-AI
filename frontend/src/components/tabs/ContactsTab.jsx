@@ -11,7 +11,8 @@ import {
   XCircle, 
   X
 } from 'lucide-react';
-import { api } from '../../api';
+import { db } from '../../db';
+import { emitApprove, emitBlock } from '../../socket';
 
 export default function ContactsTab({ onShowToast, onConfirm }) {
   const [contacts, setContacts] = useState([]);
@@ -24,77 +25,123 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
   const [manualName, setManualName] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
 
-  const fetchContactsData = async () => {
+  const loadFromDexie = async () => {
     try {
       setLoading(true);
-      const [listRes, pendingRes, statsRes] = await Promise.all([
-        api(`/contacts?limit=50&status=${filter !== 'ALL' ? filter : ''}&search=${encodeURIComponent(search)}`),
-        api('/contacts/pending').catch(() => ({ data: [] })),
-        api('/contacts/statistics').catch(() => ({ data: {} }))
+      const [allContacts, pendingList] = await Promise.all([
+        db.contacts.toArray(),
+        db.pending.toArray()
       ]);
 
-      const rawContacts = listRes.data?.items || listRes.data || [];
-      const contactList = Array.isArray(rawContacts) ? rawContacts : [];
-      setContacts(contactList);
+      let filteredContacts = allContacts;
+      if (filter !== 'ALL') {
+        const stateKey = filter.toLowerCase();
+        filteredContacts = allContacts.filter((c) => c.state === stateKey);
+      }
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        filteredContacts = filteredContacts.filter(
+          (c) =>
+            (c.jid && c.jid.toLowerCase().includes(q)) ||
+            (c.chatHash && c.chatHash.toLowerCase().includes(q)) ||
+            (c.name && c.name.toLowerCase().includes(q))
+        );
+      }
 
-      const rawPending = pendingRes.data?.items || pendingRes.data || [];
-      const pendingList = Array.isArray(rawPending) ? rawPending : [];
+      setContacts(filteredContacts);
       setPending(pendingList);
 
-      if (statsRes.data) {
-        setStats({
-          total: statsRes.data.total || 0,
-          approved: statsRes.data.approved || 0,
-          pending: statsRes.data.pending || 0,
-          blocked: statsRes.data.blocked || 0
-        });
-      }
+      const approvedCount = allContacts.filter((c) => c.state === 'approved').length;
+      const blockedCount = allContacts.filter((c) => c.state === 'blocked').length;
+
+      setStats({
+        total: allContacts.length,
+        approved: approvedCount,
+        pending: pendingList.length,
+        blocked: blockedCount
+      });
     } catch (err) {
-      console.warn('Failed to fetch contacts:', err);
+      console.warn('[Dexie] Failed to load contacts/pending:', err);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchContactsData();
+    loadFromDexie();
+    const interval = setInterval(loadFromDexie, 2000);
+    return () => clearInterval(interval);
   }, [filter, search]);
 
-  const handleApprove = async (id) => {
+  const handleApprove = async (item) => {
     try {
-      await api(`/contacts/${id}/approve`, { method: 'POST' });
-      onShowToast('Contact approved successfully', 'success');
-      fetchContactsData();
+      const chatHash = item.chatHash || item.id;
+      const jid = item.jid || item.from || chatHash;
+
+      // Update Dexie
+      await db.contacts.put({
+        chatHash,
+        jid,
+        name: item.name || item.from || '',
+        state: 'approved'
+      });
+      if (item.id) {
+        await db.pending.delete(item.id);
+      }
+
+      // Emit exact socket contract event
+      emitApprove(chatHash, jid);
+
+      onShowToast('Contact approved and whitelisted', 'success');
+      loadFromDexie();
     } catch (err) {
-      onShowToast(err.message || 'Failed to approve', 'error');
+      onShowToast(err.message || 'Failed to approve contact', 'error');
     }
   };
 
-  const handleReject = async (id) => {
+  const handleBlock = async (item) => {
     try {
-      await api(`/contacts/${id}/reject`, { method: 'POST' });
+      const chatHash = item.chatHash || item.id;
+      const jid = item.jid || item.from || '';
+
+      // Update Dexie
+      await db.contacts.put({
+        chatHash,
+        jid,
+        name: item.name || item.from || '',
+        state: 'blocked'
+      });
+      if (item.id) {
+        await db.pending.delete(item.id);
+      }
+
+      // Emit exact socket contract event
+      emitBlock(chatHash);
+
       onShowToast('Contact blocked', 'success');
-      fetchContactsData();
+      loadFromDexie();
     } catch (err) {
-      onShowToast(err.message || 'Failed to block', 'error');
+      onShowToast(err.message || 'Failed to block contact', 'error');
     }
   };
 
-  const handleDelete = (id) => {
+  const handleDelete = (item) => {
     const executeDelete = async () => {
       try {
-        await api(`/contacts/${id}`, { method: 'DELETE' });
-        onShowToast('Contact deleted', 'success');
-        fetchContactsData();
+        const chatHash = item.chatHash || item.id;
+        await db.contacts.delete(chatHash);
+        emitBlock(chatHash);
+        onShowToast('Contact removed from local store', 'success');
+        loadFromDexie();
       } catch (err) {
-        onShowToast(err.message || 'Failed to delete', 'error');
+        onShowToast(err.message || 'Failed to delete contact', 'error');
       }
     };
 
     if (onConfirm) {
       onConfirm({
         title: 'Delete Contact',
-        message: 'Are you sure you want to delete this contact and remove all authorization records?',
+        message: 'Are you sure you want to remove this contact from local storage?',
         confirmText: 'Delete Contact',
         danger: true,
         icon: 'trash',
@@ -107,21 +154,27 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
 
   const handleManualAdd = async (e) => {
     e.preventDefault();
-    if (!manualPhone.trim()) return;
+    const phone = manualPhone.trim().replace(/[^\d+]/g, '');
+    if (!phone) return;
+
     try {
-      await api('/contacts/manual-add', {
-        method: 'POST',
-        body: JSON.stringify({
-          phoneNumber: manualPhone.trim(),
-          name: manualName.trim() || undefined,
-          status: 'APPROVED'
-        })
+      const cleanJid = phone.includes('@') ? phone : `${phone.replace(/^\+/, '')}@s.whatsapp.net`;
+      const chatHash = cleanJid;
+
+      await db.contacts.put({
+        chatHash,
+        jid: cleanJid,
+        name: manualName.trim() || phone,
+        state: 'approved'
       });
+
+      emitApprove(chatHash, cleanJid);
+
       onShowToast('Contact added & approved', 'success');
       setManualPhone('');
       setManualName('');
       setShowAddModal(false);
-      fetchContactsData();
+      loadFromDexie();
     } catch (err) {
       onShowToast(err.message || 'Failed to add contact', 'error');
     }
@@ -130,7 +183,7 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
   return (
     <div className="space-y-6">
       
-      {/* Header & Stats Banner (Responsive 2x2 on mobile, 4 in row on desktop) */}
+      {/* Header & Stats Banner */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="clay-card p-4 sm:p-5">
           <p className="text-xs font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>Total Contacts</p>
@@ -142,7 +195,7 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
         </div>
         <div className="clay-card p-4 sm:p-5">
           <p className="text-xs font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>Pending Review</p>
-          <p className="text-xl sm:text-2xl font-bold mt-1 tracking-tight text-amber" style={{ color: 'var(--amber)' }}>{pending.length || stats.pending}</p>
+          <p className="text-xl sm:text-2xl font-bold mt-1 tracking-tight text-amber" style={{ color: 'var(--amber)' }}>{stats.pending}</p>
         </div>
         <div className="clay-card p-4 sm:p-5">
           <p className="text-xs font-semibold text-secondary" style={{ color: 'var(--text-secondary)' }}>Blocked</p>
@@ -150,7 +203,7 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
         </div>
       </div>
 
-      {/* Pending Approval Callout */}
+      {/* Pending Approval Callout (Loaded from Dexie) */}
       {pending.length > 0 && (
         <div className="clay-card p-5 border-amber" style={{ borderColor: 'var(--amber-border)', backgroundColor: 'var(--amber-subtle)' }}>
           <div className="flex items-center justify-between mb-3">
@@ -161,19 +214,19 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
           </div>
           <div className="divide-y divide-subtle" style={{ borderColor: 'var(--border-subtle)' }}>
             {pending.map((p) => {
-              const pId = p.contactId || p.contact_id || p.id;
-              const pName = p.pushName || p.name || 'Unknown Contact';
-              const pPhone = p.phoneNumber || p.phone || pId;
+              const pId = p.id;
+              const pFrom = p.from || 'Unknown Sender';
+              const pBody = p.body || '';
               return (
                 <div key={pId} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                   <div>
-                    <span className="font-bold text-sm" style={{ color: 'var(--text-primary)' }}>{pName}</span>
-                    <span className="font-mono text-secondary sm:ml-2 block sm:inline text-xs" style={{ color: 'var(--text-secondary)' }}>{pPhone}</span>
+                    <span className="font-bold text-sm" style={{ color: 'var(--text-primary)' }}>{pFrom}</span>
+                    <p className="text-secondary mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>&ldquo;{pBody}&rdquo;</p>
                   </div>
                   <div className="flex items-center gap-2 self-end sm:self-auto">
                     <button
                       type="button"
-                      onClick={() => handleApprove(pId)}
+                      onClick={() => handleApprove(p)}
                       className="clay-btn-base btn-size-sm clay-btn-primary text-xs"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -181,11 +234,11 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleReject(pId)}
+                      onClick={() => handleBlock(p)}
                       className="clay-btn-base btn-size-sm clay-btn-danger text-xs"
                     >
                       <XCircle className="w-3.5 h-3.5" />
-                      Reject
+                      Block
                     </button>
                   </div>
                 </div>
@@ -198,15 +251,13 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
       {/* Main Contacts Table Card */}
       <div className="clay-card p-6">
         
-        {/* Polished Search Bar & Dropdown Section */}
+        {/* Search Bar & Dropdown Section */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-6">
-          
-          {/* Refined Search Bar with guaranteed icon padding */}
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-secondary pointer-events-none" style={{ color: 'var(--text-secondary)' }} />
             <input
               type="text"
-              placeholder="Search phone number, name, or HMAC ID..."
+              placeholder="Search phone number, name, or hash..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="clay-input clay-search-input text-xs sm:text-sm font-medium"
@@ -222,7 +273,6 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
             )}
           </div>
 
-          {/* Polished Custom Dropdown Area & Add Contact Button */}
           <div className="flex items-center gap-3">
             <div className="relative min-w-[140px]">
               <select
@@ -232,8 +282,7 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
               >
                 <option value="ALL">All Contacts</option>
                 <option value="APPROVED">Approved</option>
-                <option value="PENDING">Pending</option>
-                <option value="REJECTED">Blocked</option>
+                <option value="BLOCKED">Blocked</option>
               </select>
             </div>
 
@@ -254,42 +303,37 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
             <thead>
               <tr className="border-b border-subtle bg-subtle/50 text-secondary" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
                 <th className="py-3 px-4 font-bold">Contact / Name</th>
-                <th className="py-3 px-4 font-bold">Phone Number</th>
-                <th className="py-3 px-4 font-bold">Status</th>
-                <th className="py-3 px-4 font-bold">First Detected</th>
+                <th className="py-3 px-4 font-bold">JID / Identifier</th>
+                <th className="py-3 px-4 font-bold">State</th>
                 <th className="py-3 px-4 font-bold text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle" style={{ borderColor: 'var(--border-subtle)' }}>
               {contacts.length === 0 ? (
                 <tr>
-                  <td colSpan="5" className="py-10 text-center text-secondary font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {loading ? 'Loading contacts...' : 'No contacts matching criteria.'}
+                  <td colSpan="4" className="py-10 text-center text-secondary font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {loading ? 'Loading contacts from local database...' : 'No contacts matching criteria.'}
                   </td>
                 </tr>
               ) : (
                 contacts.map((c) => {
-                  const isApp = c.status === 'APPROVED';
-                  const isBlk = c.status === 'REJECTED' || c.status === 'BLOCKED';
-                  const cId = c.contactId || c.contact_id || c.id;
-                  const cName = c.pushName || c.name || 'Unnamed';
-                  const cPhone = c.phoneNumber || c.phone || cId;
-                  const cDate = c.firstDetectedAt || c.first_detected_at;
+                  const isApp = c.state === 'approved';
+                  const isBlk = c.state === 'blocked';
+                  const cId = c.chatHash;
+                  const cName = c.name || 'Unnamed';
+                  const cJid = c.jid || c.chatHash;
                   return (
                     <tr key={cId} className="hover:bg-subtle/50 transition-colors">
                       <td className="py-3.5 px-4 font-bold" style={{ color: 'var(--text-primary)' }}>
                         {cName}
                       </td>
                       <td className="py-3.5 px-4 font-mono font-medium text-secondary" style={{ color: 'var(--text-secondary)' }}>
-                        {cPhone}
+                        {cJid}
                       </td>
                       <td className="py-3.5 px-4">
                         <span className={`clay-badge ${isApp ? 'clay-badge-emerald' : isBlk ? 'clay-badge-rose' : 'clay-badge-amber'}`}>
-                          {c.status}
+                          {c.state?.toUpperCase()}
                         </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-secondary text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {cDate ? new Date(cDate).toLocaleDateString() : '—'}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-2">
@@ -297,23 +341,23 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
                             <>
                               <button
                                 type="button"
-                                onClick={() => handleReject(cId)}
+                                onClick={() => handleBlock(c)}
                                 className="clay-btn-base h-8 px-3 text-xs font-bold transition-all"
                                 style={{
                                   backgroundColor: 'var(--amber-subtle)',
                                   color: 'var(--amber)',
                                   border: '1px solid var(--amber-border)'
                                 }}
-                                title="Revoke access (Move to Blocked)"
+                                title="Block contact"
                               >
-                                <ShieldAlert className="w-3.5 h-3.5" />
-                                <span>Revoke</span>
+                                <UserX className="w-3.5 h-3.5" />
+                                <span>Block</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDelete(cId)}
-                                className="clay-btn-base h-8 px-2.5 text-xs font-bold clay-btn-secondary text-secondary hover:text-rose hover:border-rose-500/40 transition-all"
-                                title="Delete Contact Record"
+                                onClick={() => handleDelete(c)}
+                                className="clay-btn-base h-8 px-2.5 text-xs font-bold clay-btn-secondary text-secondary hover:text-rose transition-all"
+                                title="Delete from local database"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span className="hidden sm:inline">Delete</span>
@@ -325,7 +369,7 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
                             <>
                               <button
                                 type="button"
-                                onClick={() => handleApprove(cId)}
+                                onClick={() => handleApprove(c)}
                                 className="clay-btn-base h-8 px-3 text-xs font-bold transition-all"
                                 style={{
                                   backgroundColor: 'var(--emerald-subtle)',
@@ -339,53 +383,12 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDelete(cId)}
-                                className="clay-btn-base h-8 px-2.5 text-xs font-bold clay-btn-secondary text-secondary hover:text-rose hover:border-rose-500/40 transition-all"
-                                title="Delete Contact Record"
+                                onClick={() => handleDelete(c)}
+                                className="clay-btn-base h-8 px-2.5 text-xs font-bold clay-btn-secondary text-secondary hover:text-rose transition-all"
+                                title="Delete from local database"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span className="hidden sm:inline">Delete</span>
-                              </button>
-                            </>
-                          )}
-
-                          {!isApp && !isBlk && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleApprove(cId)}
-                                className="clay-btn-base h-8 px-3 text-xs font-bold transition-all"
-                                style={{
-                                  backgroundColor: 'var(--emerald-subtle)',
-                                  color: 'var(--emerald)',
-                                  border: '1px solid var(--emerald-border)'
-                                }}
-                                title="Accept and approve contact"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Accept</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleReject(cId)}
-                                className="clay-btn-base h-8 px-3 text-xs font-bold transition-all"
-                                style={{
-                                  backgroundColor: 'var(--rose-subtle)',
-                                  color: 'var(--rose)',
-                                  border: '1px solid var(--rose-border)'
-                                }}
-                                title="Reject contact"
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                                <span>Reject</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(cId)}
-                                className="clay-btn-base h-8 px-2.5 text-xs font-bold clay-btn-secondary text-secondary hover:text-rose transition-all"
-                                title="Delete contact"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </>
                           )}
@@ -406,14 +409,14 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
           <div className="clay-card-elevated max-w-md w-full p-6 sm:p-7 shadow-2xl animate-scale-up" style={{ backgroundColor: 'var(--bg-surface)' }}>
             <h3 className="text-lg font-bold mb-1" style={{ color: 'var(--text-primary)' }}>Add Authorized Contact</h3>
             <p className="text-xs text-secondary mb-5" style={{ color: 'var(--text-secondary)' }}>
-              Pre-authorize a phone number so they can immediately converse with Valtry AI.
+              Pre-authorize a phone number in your local Dexie database and sync to server RAM.
             </p>
             <form onSubmit={handleManualAdd} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold mb-1.5" style={{ color: 'var(--text-primary)' }}>Phone Number (with Country Code)</label>
+                <label className="block text-xs font-bold mb-1.5" style={{ color: 'var(--text-primary)' }}>Phone Number / JID</label>
                 <input
                   type="text"
-                  placeholder="+1234567890 or 919876543210"
+                  placeholder="+1234567890 or 1234567890@s.whatsapp.net"
                   value={manualPhone}
                   onChange={(e) => setManualPhone(e.target.value)}
                   required
@@ -424,7 +427,7 @@ export default function ContactsTab({ onShowToast, onConfirm }) {
                 <label className="block text-xs font-bold mb-1.5" style={{ color: 'var(--text-primary)' }}>Contact Label / Name (Optional)</label>
                 <input
                   type="text"
-                  placeholder="e.g. Sarah Jenkins (VIP Support)"
+                  placeholder="e.g. Sarah Jenkins"
                   value={manualName}
                   onChange={(e) => setManualName(e.target.value)}
                   className="clay-input text-xs sm:text-sm font-medium"

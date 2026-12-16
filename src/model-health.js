@@ -1,12 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { config } from './config.js';
-
-const HEALTH_FILE = path.resolve(config.modelHealthFile);
-let state;
-let loadPromise;
-let writeQueue = Promise.resolve();
-let writeSequence = 0;
+// In-memory model health tracker (ephemeral; zero disk or DB persistence)
+const inMemoryHealth = {
+  models: {}
+};
 
 function parseDurationMs(value) {
   if (!value) return 0;
@@ -72,77 +67,37 @@ export function classifyModelLimit(headers, status, errorMessage = '') {
   };
 }
 
-async function ensureLoaded() {
-  if (state) return state;
-  if (loadPromise) return loadPromise;
-  loadPromise = (async () => {
-    try {
-      const parsed = JSON.parse(await readFile(HEALTH_FILE, 'utf8'));
-      state = parsed && typeof parsed.models === 'object' ? parsed : { version: 1, models: {} };
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw new Error(`Could not load model health: ${error.message}`);
-      state = { version: 1, models: {} };
-    }
-    return state;
-  })();
-  try {
-    return await loadPromise;
-  } catch (error) {
-    loadPromise = undefined;
-    throw error;
-  }
-}
-
-async function persist() {
-  await ensureLoaded();
-  const operation = writeQueue.catch(() => {}).then(async () => {
-    await mkdir(path.dirname(HEALTH_FILE), { recursive: true });
-    const tempFile = `${HEALTH_FILE}.${process.pid}.${++writeSequence}.tmp`;
-    await writeFile(tempFile, JSON.stringify(state, null, 2), 'utf8');
-    await rename(tempFile, HEALTH_FILE);
-  });
-  writeQueue = operation;
-  return operation;
-}
-
 export async function isModelAvailable(modelId) {
-  await ensureLoaded();
-  const model = state.models[modelId];
+  const model = inMemoryHealth.models[modelId];
   if (!model?.unavailableUntil) return true;
   if (Date.parse(model.unavailableUntil) > Date.now()) return false;
-  delete state.models[modelId];
-  await persist();
+  delete inMemoryHealth.models[modelId];
   return true;
 }
 
 export async function markModelUnavailable(modelId, limit) {
-  await ensureLoaded();
-  state.models[modelId] = {
-    ...(state.models[modelId] || {}),
+  inMemoryHealth.models[modelId] = {
+    ...(inMemoryHealth.models[modelId] || {}),
     unavailableUntil: new Date(limit.until).toISOString(),
     kind: limit.kind,
     reason: limit.reason,
     lastFailureAt: new Date().toISOString()
   };
-  await persist();
 }
 
 export async function recordModelSuccess(modelId, headers) {
-  await ensureLoaded();
-  const previous = state.models[modelId] || {};
-  state.models[modelId] = {
+  const previous = inMemoryHealth.models[modelId] || {};
+  inMemoryHealth.models[modelId] = {
     lastSuccessAt: new Date().toISOString(),
     lastFailureAt: previous.lastFailureAt || null,
     lastKnownRemainingRequests: headers?.get?.('x-ratelimit-remaining-requests') ?? null,
     lastKnownRemainingTokens: headers?.get?.('x-ratelimit-remaining-tokens') ?? null
   };
-  await persist();
 }
 
 export async function getModelHealthSnapshot() {
-  await ensureLoaded();
   const snapshot = {};
-  for (const [id, model] of Object.entries(state.models)) {
+  for (const [id, model] of Object.entries(inMemoryHealth.models)) {
     const unavailable = Boolean(model.unavailableUntil && Date.parse(model.unavailableUntil) > Date.now());
     snapshot[id] = { ...model, available: !unavailable };
   }

@@ -1,13 +1,14 @@
 import { config as envConfig } from '../config.js';
-import { execute, queryAll, queryOne, transaction } from '../database/database.js';
-import {
-  encryptDatabasePayload,
-  decryptDatabasePayload
-} from '../security/crypto-store.js';
-import { emitSocketEvent } from '../realtime/socket-events.js';
 import { recordAuditLog } from './audit-service.js';
+import { getSupabaseAdmin } from '../supabase.js';
 
 let activeConfig = null;
+let ephemeralProviderCredentials = {
+  groq: {
+    apiKey: envConfig.groqApiKey || '',
+    baseUrl: envConfig.groqBaseUrl || 'https://api.groq.com/openai/v1'
+  }
+};
 
 function getDefaultConfig() {
   return {
@@ -23,7 +24,7 @@ function getDefaultConfig() {
       maxImageBytes: envConfig.maxImageBytes,
       imageProcessingEnabled: true,
       aiResponseEnabled: true,
-      conversationMemoryEnabled: true
+      conversationMemoryEnabled: false
     },
     whatsapp: {
       whatsappAutoStart: envConfig.whatsappEnabled,
@@ -47,54 +48,68 @@ function getDefaultConfig() {
     api: {
       port: envConfig.port,
       host: envConfig.host,
-      corsAllowedOrigins: ['*']
+      corsAllowedOrigins: envConfig.corsAllowedOrigins?.length ? [...envConfig.corsAllowedOrigins] : ['*']
     }
   };
 }
 
-export function initializeRuntimeConfig() {
-  const defaults = getDefaultConfig();
-  const rows = queryAll('SELECT category, key, value FROM runtime_settings');
+function persistCategoryToSupabase(category, data) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase || !category) return;
+  supabase
+    .from('valtry_runtime_config')
+    .upsert({ category, data, updated_at: new Date().toISOString() }, { onConflict: 'category' })
+    .then(({ error }) => {
+      if (error) console.warn(`[Config Supabase] Failed to persist ${category}:`, error.message);
+    });
+}
 
-  activeConfig = JSON.parse(JSON.stringify(defaults));
+export async function hydrateRuntimeConfigFromSupabase() {
+  if (!activeConfig) initializeRuntimeConfig();
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return activeConfig;
 
-  for (const row of rows) {
-    if (activeConfig[row.category]) {
-      try {
-        activeConfig[row.category][row.key] = JSON.parse(row.value);
-      } catch {
-        activeConfig[row.category][row.key] = row.value;
+  try {
+    const { data: rows, error } = await supabase
+      .from('valtry_runtime_config')
+      .select('category, data');
+    if (!error && Array.isArray(rows)) {
+      for (const row of rows) {
+        if (row.category && activeConfig[row.category] && row.data && typeof row.data === 'object') {
+          activeConfig[row.category] = { ...activeConfig[row.category], ...row.data };
+        }
+      }
+      // Keep corsAllowedOrigins from env if env explicitly sets non-wildcard origins
+      if (envConfig.corsAllowedOrigins?.length && !envConfig.corsAllowedOrigins.includes('*')) {
+        activeConfig.api.corsAllowedOrigins = [...envConfig.corsAllowedOrigins];
       }
     }
+  } catch (err) {
+    console.warn('[Config Supabase] Hydration error:', err.message);
   }
+  return activeConfig;
+}
 
-  // Ensure default provider credentials from env exist in DB if not already present
-  if (envConfig.groqApiKey) {
-    const existingCreds = queryOne('SELECT provider FROM provider_credentials WHERE provider = ?', ['groq']);
-    if (!existingCreds) {
-      setProviderCredentials('groq', {
-        apiKey: envConfig.groqApiKey,
-        baseUrl: envConfig.groqBaseUrl
-      });
-    }
+export function initializeRuntimeConfig() {
+  activeConfig = getDefaultConfig();
+  for (const cat of ['ai', 'whatsapp', 'response', 'api']) {
+    persistCategoryToSupabase(cat, activeConfig[cat]);
   }
-
+  ephemeralProviderCredentials.groq = {
+    apiKey: envConfig.groqApiKey || '',
+    baseUrl: envConfig.groqBaseUrl || 'https://api.groq.com/openai/v1'
+  };
   return activeConfig;
 }
 
 export function getRuntimeConfig() {
   if (!activeConfig) initializeRuntimeConfig();
-
-  // Return deep copy with sensitive info masked
   const copy = JSON.parse(JSON.stringify(activeConfig));
-  const creds = queryOne('SELECT provider FROM provider_credentials WHERE provider = ?', ['groq']);
-
   copy.provider = {
     provider: 'groq',
-    configured: Boolean(creds || envConfig.groqApiKey),
+    configured: Boolean(ephemeralProviderCredentials.groq?.apiKey),
     masked: true
   };
-
   return copy;
 }
 
@@ -139,24 +154,6 @@ export function validateAiConfig(aiUpdates) {
       throw new Error('visionModel must be a valid model identifier');
     }
   }
-  if (aiUpdates.maxHistoryMessages !== undefined) {
-    const num = Number(aiUpdates.maxHistoryMessages);
-    if (!Number.isInteger(num) || num < 1 || num > 100) {
-      throw new Error('maxHistoryMessages must be an integer between 1 and 100');
-    }
-  }
-  if (aiUpdates.groqTimeoutMs !== undefined) {
-    const num = Number(aiUpdates.groqTimeoutMs);
-    if (!Number.isFinite(num) || num < 1000 || num > 300000) {
-      throw new Error('groqTimeoutMs must be between 1000 and 300000 ms');
-    }
-  }
-  if (aiUpdates.maxImageBytes !== undefined) {
-    const num = Number(aiUpdates.maxImageBytes);
-    if (!Number.isFinite(num) || num < 1024 || num > 50000000) {
-      throw new Error('maxImageBytes must be between 1KB and 50MB');
-    }
-  }
 }
 
 export function updateCategoryConfig(category, updates, { actor = 'admin', ipAddress = null } = {}) {
@@ -181,48 +178,31 @@ export function updateCategoryConfig(category, updates, { actor = 'admin', ipAdd
     validateAiConfig(updates);
   }
 
-  const now = new Date().toISOString();
-
-  transaction((db) => {
-    const stmt = db.prepare(`
-      INSERT INTO runtime_settings (category, key, value, updated_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(category, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-    `);
-
-    for (const [key, val] of Object.entries(updates)) {
-      if (key in activeConfig[category]) {
-        activeConfig[category][key] = val;
-        stmt.run(category, key, JSON.stringify(val), now);
-      }
+  for (const [key, val] of Object.entries(updates)) {
+    if (key in activeConfig[category]) {
+      activeConfig[category][key] = val;
     }
+  }
 
-    // Atomically persist synced systemPrompt to SQLite for both categories
-    if (category === 'ai' && updates.systemPrompt !== undefined) {
-      activeConfig.response.systemPrompt = updates.systemPrompt;
-      stmt.run('response', 'systemPrompt', JSON.stringify(updates.systemPrompt), now);
-    } else if (category === 'response' && updates.systemPrompt !== undefined) {
-      activeConfig.ai.systemPrompt = updates.systemPrompt;
-      stmt.run('ai', 'systemPrompt', JSON.stringify(updates.systemPrompt), now);
-    }
-  });
+  if (category === 'ai' && updates.systemPrompt !== undefined) {
+    activeConfig.response.systemPrompt = updates.systemPrompt;
+  } else if (category === 'response' && updates.systemPrompt !== undefined) {
+    activeConfig.ai.systemPrompt = updates.systemPrompt;
+  }
 
   const sanitizedDetails = { ...updates };
   if ('apiKey' in sanitizedDetails) sanitizedDetails.apiKey = '***REDACTED***';
   if ('groqApiKey' in sanitizedDetails) sanitizedDetails.groqApiKey = '***REDACTED***';
-  if ('password' in sanitizedDetails) sanitizedDetails.password = '***REDACTED***';
-  if ('secret' in sanitizedDetails) sanitizedDetails.secret = '***REDACTED***';
+
+  persistCategoryToSupabase(category, activeConfig[category]);
+  if (category === 'ai') persistCategoryToSupabase('response', activeConfig.response);
+  if (category === 'response') persistCategoryToSupabase('ai', activeConfig.ai);
 
   recordAuditLog({
     action: `config.update.${category}`,
     actor,
     details: sanitizedDetails,
     ipAddress
-  });
-
-  emitSocketEvent('config.updated', {
-    category,
-    settings: activeConfig[category]
   });
 
   return activeConfig[category];
@@ -235,21 +215,16 @@ export function resetCategoryConfig(category, { actor = 'admin', ipAddress = nul
     throw new Error(`Invalid configuration category: ${category}`);
   }
 
-  transaction((db) => {
-    db.prepare('DELETE FROM runtime_settings WHERE category = ?').run(category);
-    if (category === 'ai') {
-      db.prepare('DELETE FROM runtime_settings WHERE category = ? AND key = ?').run('response', 'systemPrompt');
-    } else if (category === 'response') {
-      db.prepare('DELETE FROM runtime_settings WHERE category = ? AND key = ?').run('ai', 'systemPrompt');
-    }
-  });
-
   activeConfig[category] = JSON.parse(JSON.stringify(defaults[category]));
   if (category === 'ai') {
     activeConfig.response.systemPrompt = defaults.response.systemPrompt;
   } else if (category === 'response') {
     activeConfig.ai.systemPrompt = defaults.ai.systemPrompt;
   }
+
+  persistCategoryToSupabase(category, activeConfig[category]);
+  if (category === 'ai') persistCategoryToSupabase('response', activeConfig.response);
+  if (category === 'response') persistCategoryToSupabase('ai', activeConfig.ai);
 
   recordAuditLog({
     action: `config.reset.${category}`,
@@ -258,19 +233,14 @@ export function resetCategoryConfig(category, { actor = 'admin', ipAddress = nul
     ipAddress
   });
 
-  emitSocketEvent('config.updated', {
-    category,
-    settings: activeConfig[category]
-  });
-
   return activeConfig[category];
 }
 
 export function resetAllConfig({ actor = 'admin', ipAddress = null } = {}) {
-  transaction((db) => {
-    db.prepare('DELETE FROM runtime_settings').run();
-  });
   activeConfig = getDefaultConfig();
+  for (const cat of ['ai', 'whatsapp', 'response', 'api']) {
+    persistCategoryToSupabase(cat, activeConfig[cat]);
+  }
 
   recordAuditLog({
     action: 'config.reset_all',
@@ -279,33 +249,20 @@ export function resetAllConfig({ actor = 'admin', ipAddress = null } = {}) {
     ipAddress
   });
 
-  emitSocketEvent('config.updated', {
-    category: 'all',
-    settings: getRuntimeConfig()
-  });
-
   return getRuntimeConfig();
 }
 
 export function getProviderCredentials(provider = 'groq') {
-  const row = queryOne('SELECT encrypted_data FROM provider_credentials WHERE provider = ?', [provider]);
-  if (!row) {
-    if (provider === 'groq' && envConfig.groqApiKey) {
-      return {
-        apiKey: envConfig.groqApiKey,
-        baseUrl: envConfig.groqBaseUrl
-      };
-    }
-    return null;
+  if (ephemeralProviderCredentials[provider]?.apiKey) {
+    return ephemeralProviderCredentials[provider];
   }
-
-  try {
-    const envelope = JSON.parse(row.encrypted_data);
-    return decryptDatabasePayload(`provider:${provider}`, envelope);
-  } catch (error) {
-    console.error(`[Credentials] Failed to decrypt provider credentials for ${provider}:`, error.message);
-    return null;
+  if (provider === 'groq' && envConfig.groqApiKey) {
+    return {
+      apiKey: envConfig.groqApiKey,
+      baseUrl: envConfig.groqBaseUrl
+    };
   }
+  return null;
 }
 
 export function setProviderCredentials(provider, { apiKey, baseUrl }, { actor = 'admin', ipAddress = null } = {}) {
@@ -316,19 +273,10 @@ export function setProviderCredentials(provider, { apiKey, baseUrl }, { actor = 
     throw new Error('API key is required');
   }
 
-  const envelope = encryptDatabasePayload(`provider:${provider}`, {
+  ephemeralProviderCredentials[provider] = {
     apiKey: cleanKey,
     baseUrl: cleanUrl
-  });
-
-  const now = new Date().toISOString();
-  transaction((db) => {
-    db.prepare(`
-      INSERT INTO provider_credentials (provider, encrypted_data, updated_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(provider) DO UPDATE SET encrypted_data = excluded.encrypted_data, updated_at = excluded.updated_at
-    `).run(provider, JSON.stringify(envelope), now);
-  });
+  };
 
   if (provider === 'groq') {
     envConfig.groqApiKey = cleanKey;

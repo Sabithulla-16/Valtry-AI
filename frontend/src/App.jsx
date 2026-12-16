@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import Header from './components/Header';
 import Toast from './components/Toast';
@@ -13,8 +13,10 @@ import ConversationsTab from './components/tabs/ConversationsTab';
 import TelemetryTab from './components/tabs/TelemetryTab';
 import SettingsTab from './components/tabs/SettingsTab';
 
-import { api, getAccessToken, clearTokens } from './api';
-import { getSocket, subscribeSocketEvent } from './socket';
+import { API_BASE_URL, api, getAccessToken, clearTokens } from './api';
+import { getSocket, subscribeSocketEvent, emitHandshake, emitCommand, emitPrompt, emitSend, refreshSocketAuth } from './socket';
+import { db, setSetting, getHandshakePayload } from './db';
+import { encryptString, safeDecryptString } from './vault';
 
 const SECTION_BADGES = {
   overview: { short: 'Overview', full: 'Overview Dashboard' },
@@ -47,6 +49,9 @@ export default function App() {
   const [adminUser, setAdminUser] = useState(null);
   const [authModal, setAuthModal] = useState({ isOpen: false, mode: 'login' });
   const [toasts, setToasts] = useState([]);
+  const [healthData, setHealthData] = useState({ disconnectRate: 0, failedRate: 0, deliveryRate: 1.0, warmupDay: 1 });
+  const [autoPauseInfo, setAutoPauseInfo] = useState({ isPaused: false, message: '' });
+  const activePromptsRef = useRef(new Map());
 
   // Apply dark mode class to html element
   useEffect(() => {
@@ -108,7 +113,7 @@ export default function App() {
   useEffect(() => {
     const checkAuthStatus = async () => {
       try {
-        const setupRes = await fetch('/api/v1/auth/setup-status', { method: 'POST' }).then(r => r.json());
+        const setupRes = await fetch(`${API_BASE_URL}/api/v1/auth/setup-status`, { method: 'POST' }).then(r => r.json());
         const isComplete = Boolean(setupRes.data?.isSetupComplete || setupRes.data?.configured);
         if (!isComplete) {
           setAuthModal({ isOpen: true, mode: 'setup' });
@@ -134,35 +139,31 @@ export default function App() {
     checkAuthStatus();
   }, []);
 
-  // Fetch initial WhatsApp status & AI model routing
+  // Fetch initial WhatsApp status
   const refreshWhatsAppStatus = async () => {
     try {
       const res = await api('/whatsapp/status');
       if (res.data) {
         setWaStatus(res.data);
         setDryRun(Boolean(res.data.dryRun));
+        if (res.data.qrAvailable) {
+          const qrRes = await api('/whatsapp/qr-status');
+          if (qrRes.data) {
+            setQrData(qrRes.data);
+          }
+        }
       }
     } catch {
-      // ignore
+      emitCommand('status');
     }
   };
 
   useEffect(() => {
     refreshWhatsAppStatus();
-    
-    // Fetch models routing
-    api('/ai/models').then(res => {
-      if (res.data) {
-        setModelRouting({
-          primaryModel: res.data.active?.primaryModel || res.data.primaryTextModel || res.data.primaryModel || 'openai/gpt-oss-120b',
-          fallbackModels: res.data.active?.fallbackModels || res.data.fallbackTextModels || res.data.fallbackModels || [],
-          visionModel: res.data.active?.visionModel || res.data.visionModel || 'qwen/qwen3.8-27b'
-        });
-      }
-    }).catch(() => {});
   }, []);
 
-  // Setup Socket.IO Subscriptions
+  // Setup Socket.IO Subscriptions strictly conforming to contract:
+  // Server -> Client: qr, status, message, pending, reply, sent, error, health
   useEffect(() => {
     const socket = getSocket();
 
@@ -173,24 +174,145 @@ export default function App() {
     socket.on('disconnect', onDisconnect);
     setSocketConnected(socket.connected);
 
-    const unsubStatus = subscribeSocketEvent('whatsapp.status', (data) => {
-      setWaStatus(data);
+    const unsubStatus = subscribeSocketEvent('status', (data) => {
+      setWaStatus({
+        status: data.connected ? 'CONNECTED' : 'DISCONNECTED',
+        connected: Boolean(data.connected),
+        model: data.model,
+        uptime: data.uptime
+      });
       if (data?.dryRun !== undefined) setDryRun(Boolean(data.dryRun));
+      if (data?.model) {
+        setModelRouting((prev) => ({ ...prev, primaryModel: data.model }));
+      }
     });
 
-    const unsubQr = subscribeSocketEvent('whatsapp.qr', (data) => {
-      setQrData(data);
+    const unsubQr = subscribeSocketEvent('qr', (data) => {
+      if (!data) return;
+      if (typeof data === 'string') {
+        setQrData({ qr: data, dataUrl: data.startsWith('data:') ? data : null });
+      } else {
+        setQrData(data);
+      }
     });
 
-    const unsubConnected = subscribeSocketEvent('whatsapp.connected', (data) => {
-      setQrData(null);
-      refreshWhatsAppStatus();
-      showToast('WhatsApp connected successfully!', 'success');
+    const unsubPending = subscribeSocketEvent('pending', async (data) => {
+      try {
+        await db.pending.put(data);
+        showToast(`New access request from ${data.from || 'Unknown'}`, 'info');
+      } catch (err) {
+        console.warn('[Dexie] Failed to store pending item:', err);
+      }
     });
 
-    const unsubConfig = subscribeSocketEvent('config.updated', (data) => {
-      if (data?.whatsapp?.whatsappDryRun !== undefined) {
-        setDryRun(Boolean(data.whatsapp.whatsappDryRun));
+    const unsubMessage = subscribeSocketEvent('message', async (data) => {
+      try {
+        if (!data || !data.chatHash) return;
+
+        // 1. Encrypt inbound message body before writing to Dexie - never store plaintext in IndexedDB
+        const { ciphertext, iv } = await encryptString(data.body || '');
+        await db.messages.put({
+          id: data.id || `msg-${Date.now()}`,
+          chatHash: data.chatHash,
+          role: 'user',
+          ciphertext,
+          iv,
+          ts: data.ts || Date.now()
+        });
+
+        showToast(`Inbound message from ${data.from || data.chatHash.slice(0, 8)}`, 'info');
+
+        // 2. Build the AI context window client-side
+        // Fetch last N decrypted messages for this chat
+        const history = await db.messages.where('chatHash').equals(data.chatHash).sortBy('ts');
+        const contextWindow = history.slice(-10);
+        const decryptedMessages = [];
+
+        for (const m of contextWindow) {
+          const res = await safeDecryptString(m.ciphertext, m.iv);
+          if (!res.error) {
+            decryptedMessages.push({
+              role: m.role || 'user',
+              content: res.text
+            });
+          }
+        }
+
+        // 3. Emit prompt to server: pure input -> output
+        const correlationId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        activePromptsRef.current.set(correlationId, {
+          chatHash: data.chatHash,
+          from: data.from
+        });
+
+        emitPrompt({
+          correlationId,
+          chatHash: data.chatHash,
+          messages: decryptedMessages,
+          hasMedia: Boolean(data.media)
+        });
+      } catch (err) {
+        console.warn('[Vault] Failed to process inbound message:', err);
+      }
+    });
+
+    const unsubReply = subscribeSocketEvent('reply', async (data) => {
+      try {
+        if (!data || !data.correlationId) return;
+        const tracked = activePromptsRef.current.get(data.correlationId);
+        const chatHash = tracked?.chatHash || data.chatHash;
+
+        if (!chatHash) {
+          console.warn('[Vault] Reply received without corresponding chatHash:', data);
+          return;
+        }
+
+        // 1. Encrypt assistant reply before writing to Dexie - never store plaintext in IndexedDB
+        const { ciphertext, iv } = await encryptString(data.text || '');
+        await db.messages.put({
+          id: `reply-${data.correlationId}`,
+          chatHash,
+          role: 'assistant',
+          ciphertext,
+          iv,
+          ts: Date.now(),
+          model: data.model
+        });
+
+        // 2. Dispatch send to WhatsApp (or simulated in dryRun)
+        emitSend({
+          chatHash,
+          body: data.text
+        });
+
+        activePromptsRef.current.delete(data.correlationId);
+      } catch (err) {
+        console.warn('[Vault] Failed to process assistant reply:', err);
+      }
+    });
+
+    const unsubSent = subscribeSocketEvent('sent', (data) => {
+      // Sent confirmation received from server
+    });
+
+    const unsubError = subscribeSocketEvent('error', (err) => {
+      if (err?.code === 'auto_paused') {
+        setAutoPauseInfo({
+          isPaused: true,
+          message: err.message || 'Auto-paused by anti-ban protection'
+        });
+      }
+      showToast(err.message || 'Server error', 'error');
+    });
+
+    const unsubHealth = subscribeSocketEvent('health', (h) => {
+      if (h) {
+        setHealthData({
+          disconnectRate: h.disconnectRate !== undefined ? h.disconnectRate : 0,
+          failedRate: h.failedRate !== undefined ? h.failedRate : 0,
+          deliveryRate: h.deliveryRate !== undefined ? h.deliveryRate : 1.0,
+          warmupDay: h.warmupDay || 1
+        });
       }
     });
 
@@ -199,18 +321,21 @@ export default function App() {
       socket.off('disconnect', onDisconnect);
       unsubStatus();
       unsubQr();
-      unsubConnected();
-      unsubConfig();
+      unsubPending();
+      unsubMessage();
+      unsubReply();
+      unsubSent();
+      unsubError();
+      unsubHealth();
     };
   }, []);
 
   const handleToggleDryRun = async (newVal) => {
     try {
-      await api('/config/whatsapp', {
-        method: 'PATCH',
-        body: JSON.stringify({ whatsappDryRun: newVal })
-      });
+      await setSetting('dryRun', newVal);
       setDryRun(newVal);
+      const payload = await getHandshakePayload();
+      emitHandshake(payload);
       showToast(`Dry Run mode set to ${newVal ? 'ON (Simulated)' : 'OFF (Live Replies)'}`, 'info');
     } catch (err) {
       showToast(err.message || 'Failed to toggle dry run', 'error');
@@ -303,7 +428,11 @@ export default function App() {
           <ConversationsTab onShowToast={showToast} onConfirm={showConfirm} />
         )}
         {activeTab === 'telemetry' && (
-          <TelemetryTab onShowToast={showToast} />
+          <TelemetryTab
+            healthData={healthData}
+            autoPauseInfo={autoPauseInfo}
+            onShowToast={showToast}
+          />
         )}
         {activeTab === 'settings' && (
           <SettingsTab onShowToast={showToast} onConfirm={showConfirm} />
@@ -334,6 +463,7 @@ export default function App() {
         onAuthSuccess={(user) => {
           setAdminUser(user);
           setAuthModal({ isOpen: false, mode: 'login' });
+          refreshSocketAuth();
           refreshWhatsAppStatus();
         }}
         onShowToast={showToast}
