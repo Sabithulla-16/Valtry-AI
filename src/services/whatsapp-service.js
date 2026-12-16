@@ -729,12 +729,13 @@ export async function connectWhatsAppClient({ force = false } = {}) {
       sessionConnectedAtMs = Date.now();
       currentQr = null;
 
-      const userJid = sock.user?.id;
-      const userLid = sock.user?.lid;
+      const credsMe = state?.creds?.me || {};
+      const userJid = sock.user?.id || credsMe.id;
+      const userLid = sock.user?.lid || credsMe.lid;
       linkedAccount = {
         jid: userJid || null,
         lid: userLid || null,
-        name: sock.user?.name || 'Valtry Assistant',
+        name: sock.user?.name || credsMe.name || 'Valtry Assistant',
         phone: extractPhoneNumberFromJid(userJid)
       };
 
@@ -771,6 +772,13 @@ export async function connectWhatsAppClient({ force = false } = {}) {
       // Anti-ban early warning for authorization errors (401 / 403)
       if (statusCode === 401 || statusCode === 403 || statusCode === DisconnectReason.loggedOut) {
         connectionState = 'DISCONNECTED';
+        linkedAccount = null;
+        if (statusCode === 401 || statusCode === DisconnectReason.loggedOut) {
+          if (isSupabaseEnabled()) {
+            await clearSupabaseAuthState();
+          }
+          await rm(authDir, { recursive: true, force: true }).catch(() => {});
+        }
         linkedAccount = null;
         console.warn(`[Anti-Ban WARNING] Authorization error ${statusCode || 'loggedOut'} (Forbidden/Logged Out) detected. Disabling aggressive reconnection to prevent account flagging.`);
         emitCurrentStatus();

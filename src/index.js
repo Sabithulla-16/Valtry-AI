@@ -20,8 +20,7 @@ import {
   connectWhatsAppClient,
   disconnectWhatsAppClient,
   getWhatsAppStatus,
-  logActiveAntiBanModules,
-  resetWhatsAppSessionOnBoot
+  logActiveAntiBanModules
 } from './services/whatsapp-service.js';
 import { initializeSocketServer } from './realtime/socket-server.js';
 import { getTextModelChain, getVisionModel } from './model-registry.js';
@@ -152,8 +151,6 @@ if (isMainModule) {
       primaryModel: getTextModelChain()[0],
       visionModel: getVisionModel()
     });
-
-    await resetWhatsAppSessionOnBoot();
 
     const runtimeCfg = getRuntimeConfig();
     if (runtimeCfg.whatsapp.whatsappAutoStart) {
