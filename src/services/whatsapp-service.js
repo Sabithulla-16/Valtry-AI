@@ -414,6 +414,14 @@ async function handleIncomingMessage(sock, message, upsertType) {
   // Anti-Ban Reply-Only Enforcement Guard:
   // Strictly verifies sender approval before emitting 'message' to trigger AI evaluation.
   const isApprovedSender = enforceReplyOnlyGuard(chatHash, isSelfChat);
+  const connectedSockets = getConnectedSocketCount();
+  log.info('Inbound WhatsApp message', {
+    isSelfChat,
+    isApprovedSender,
+    connectedSockets,
+    hasMedia: Boolean(media)
+  });
+
   if (isApprovedSender) {
     registerChat(chatHash, chatId);
 
@@ -454,7 +462,6 @@ async function handleIncomingMessage(sock, message, upsertType) {
 
     // If no browser client is currently connected via Socket.IO,
     // evaluate the AI prompt directly on the server for both self-chat and approved contacts.
-    const connectedSockets = getConnectedSocketCount();
     if (connectedSockets === 0 && (text || media)) {
       try {
         log.debug('Processing standalone server-side AI request', { isSelfChat, hasMedia: Boolean(media) });
@@ -703,6 +710,7 @@ export async function connectWhatsAppClient({ force = false } = {}) {
       await writeQrImage(qr);
       if (currentGen !== connectionGeneration || currentQrGen !== qrGeneration) return;
       emitQr({ qr, dataUrl });
+      log.info('WhatsApp QR code ready; scan in dashboard WhatsApp tab');
     }
 
     if (connection === 'open') {
