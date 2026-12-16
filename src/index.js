@@ -33,7 +33,10 @@ import { aiRouter } from './api/routes/ai.routes.js';
 import { dataRouter } from './api/routes/data.routes.js';
 
 // Middleware
-import { errorHandler } from './api/middleware/error-handler.js';
+import { errorHandler, notFoundHandler } from './api/middleware/error-handler.js';
+import { createLogger } from './logger.js';
+
+const log = createLogger('server');
 
 export const app = express();
 export const server = http.createServer(app);
@@ -83,7 +86,7 @@ try {
   const openApiDoc = YAML.parse(yamlText);
   app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiDoc));
 } catch (err) {
-  console.warn('[Docs] Swagger UI could not load openapi.yaml:', err.message);
+  log.warn('Swagger UI could not load openapi.yaml', { error: err.message });
 }
 
 // Serve static admin UI dashboard
@@ -117,8 +120,20 @@ app.use('/api/v1/config', configRouter);
 app.use('/api/v1/ai', aiRouter);
 app.use('/api/v1/data', dataRouter);
 
-// Centralized error handler
+// 404 handler for unknown API routes & centralized error handler
+app.use('/api', notFoundHandler);
 app.use(errorHandler);
+
+process.on('unhandledRejection', (reason) => {
+  log.error('Unhandled promise rejection', {
+    error: reason instanceof Error ? reason.message : String(reason)
+  });
+});
+
+process.on('uncaughtException', (err) => {
+  log.error('Uncaught exception', { error: err.message });
+  shutdown().finally(() => process.exit(1));
+});
 
 // Start server if run directly
 const isMainModule = process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
@@ -128,24 +143,22 @@ if (isMainModule) {
   const host = config.host;
 
   server.listen(port, host, async () => {
-    console.log(`Valtry WhatsApp AI API: http://${host}:${port}`);
-    console.log(`Interactive API Docs: http://${host}:${port}/api/docs`);
-    console.log(`WebSocket endpoint: ws://${host}:${port}`);
-    console.log(`AI primary model: ${getTextModelChain()[0]}`);
-    console.log(`Text fallbacks: ${getTextModelChain().slice(1).join(' -> ') || 'none'}`);
-    console.log(`Vision model: ${getVisionModel()}`);
-    console.log('[WhatsApp] Auth credentials are kept in ephemeral storage; restarting the server requires re-pairing via QR code.');
+    log.info('Server listening', {
+      host,
+      port,
+      supabaseEnabled: isSupabaseEnabled(),
+      primaryModel: getTextModelChain()[0],
+      visionModel: getVisionModel()
+    });
 
     const runtimeCfg = getRuntimeConfig();
     if (runtimeCfg.whatsapp.whatsappAutoStart) {
       try {
-        console.log('[WhatsApp] Auto-start enabled. Initiating WhatsApp client...');
+        log.info('Auto-starting WhatsApp client');
         await connectWhatsAppClient();
       } catch (err) {
-        console.error('[WhatsApp] Auto-start failed:', err.message);
+        log.error('WhatsApp auto-start failed', { error: err.message });
       }
-    } else {
-      console.log('[WhatsApp] Auto-start is disabled. Start via Flutter API /api/v1/whatsapp/connect.');
     }
   });
 }
@@ -155,7 +168,7 @@ let isShuttingDown = false;
 async function shutdown() {
   if (isShuttingDown) return;
   isShuttingDown = true;
-  console.log('\nGracefully shutting down...');
+  log.info('Gracefully shutting down');
   try {
     await disconnectWhatsAppClient();
   } catch {

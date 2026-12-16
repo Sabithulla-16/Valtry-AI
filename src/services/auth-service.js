@@ -4,6 +4,9 @@ import path from 'node:path';
 import { hashPassword, verifyPassword, hashToken } from '../security/crypto-store.js';
 import { recordAuditLog } from './audit-service.js';
 import { getSupabaseAdmin } from '../supabase.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('auth');
 
 const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -193,17 +196,15 @@ export function getOrCreateSetupSecret() {
 
 export async function displaySetupBannerIfNeeded() {
   if (isSetupComplete()) {
-    console.log('[Auth] Administrator account configured. System secured.');
+    log.info('Administrator account configured');
     return;
   }
 
   const secret = getOrCreateSetupSecret();
   if (secret) {
-    console.log('================================================================');
-    console.log('[Setup] Admin account not yet configured.');
-    console.log(`[Setup] Ephemeral one-time setup secret: ${secret}`);
-    console.log('[Setup] Open http://127.0.0.1:3000 to complete initial administrator setup.');
-    console.log('================================================================');
+    log.warn('Admin account not yet configured; use one-time setup secret to initialize', {
+      setupSecret: secret
+    });
   }
 }
 
@@ -253,7 +254,7 @@ export async function setupAdmin({ username, password, setupSecret, ipAddress, u
   });
 
   if (!matched) {
-    console.warn(`[Setup Rejected] Received secret length ${cleanSecret.length} ("${cleanSecret.slice(0, 4)}..."), expected one of ${validSecrets.length} candidates.`);
+    log.warn('Admin setup rejected: invalid setup secret');
     const error = new Error('Invalid setup secret.');
     error.status = 400;
     throw error;

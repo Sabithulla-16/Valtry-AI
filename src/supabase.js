@@ -3,11 +3,15 @@ import { config } from './config.js';
 
 let supabaseAdminClient = null;
 let bucketEnsured = false;
+const nativeFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined;
 
 /**
  * Returns whether Supabase credentials are configured.
  */
 export function isSupabaseEnabled() {
+  if (process.env.NODE_ENV === 'test' && process.env.ENABLE_SUPABASE_IN_TEST !== 'true') {
+    return false;
+  }
   return Boolean(config.supabaseUrl && config.supabaseServiceRoleKey);
 }
 
@@ -21,7 +25,8 @@ export function getSupabaseAdmin() {
       auth: {
         persistSession: false,
         autoRefreshToken: false
-      }
+      },
+      ...(nativeFetch ? { global: { fetch: nativeFetch } } : {})
     });
   }
   return supabaseAdminClient;
