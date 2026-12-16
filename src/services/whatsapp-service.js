@@ -443,7 +443,7 @@ async function handleIncomingMessage(sock, message, upsertType) {
         state: 'approved',
         isSelfChat
       }).catch(() => {});
-      saveMessageToSupabase({
+      await saveMessageToSupabase({
         id,
         userId: ownerId,
         chatHash,

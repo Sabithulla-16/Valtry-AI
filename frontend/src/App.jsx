@@ -223,6 +223,11 @@ export default function App() {
 
         if (contextMessages.length === 0) {
           contextMessages = [{ role: 'user', content: data.body || '' }];
+        } else if (data.body) {
+          const last = contextMessages[contextMessages.length - 1];
+          if (last.role !== 'user' || last.content !== data.body) {
+            contextMessages.push({ role: 'user', content: data.body });
+          }
         }
 
         const correlationId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

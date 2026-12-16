@@ -126,7 +126,7 @@ export async function getMessagesFromSupabase({ userId = null, chatHash = null, 
   let query = supabase
     .from('valtry_messages')
     .select('*')
-    .order('ts', { ascending: true })
+    .order('ts', { ascending: false })
     .limit(Math.min(Number(limit) || 100, 500));
 
   if (userId !== null && userId !== undefined) {
@@ -141,7 +141,7 @@ export async function getMessagesFromSupabase({ userId = null, chatHash = null, 
     console.warn('[Supabase Store] getMessages error:', error.message);
     return [];
   }
-  return data || [];
+  return (data || []).reverse();
 }
 
 export async function deleteMessagesFromSupabase({ userId = null, chatHash = null } = {}) {
