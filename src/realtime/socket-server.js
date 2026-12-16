@@ -33,7 +33,10 @@ function getCurrentStatus() {
   const wa = getWhatsAppStatus();
   const fw = getFirewallSettings();
   return {
+    status: wa.status || (wa.connected ? 'CONNECTED' : 'DISCONNECTED'),
     connected: Boolean(wa.connected),
+    connectedAt: wa.connectedAt || null,
+    account: wa.account || null,
     model: fw.model,
     dryRun: Boolean(fw.dryRun),
     uptime: Math.floor(process.uptime())

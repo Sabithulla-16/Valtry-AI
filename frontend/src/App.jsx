@@ -177,12 +177,15 @@ export default function App() {
     setSocketConnected(socket.connected);
 
     const unsubStatus = subscribeSocketEvent('status', (data) => {
-      setWaStatus({
-        status: data.connected ? 'CONNECTED' : 'DISCONNECTED',
+      setWaStatus((prev) => ({
+        ...(prev || {}),
+        status: data.connected ? 'CONNECTED' : (data.status || 'DISCONNECTED'),
         connected: Boolean(data.connected),
-        model: data.model,
-        uptime: data.uptime
-      });
+        connectedAt: data.connectedAt !== undefined ? data.connectedAt : (prev?.connectedAt || null),
+        account: data.account !== undefined ? data.account : (prev?.account || null),
+        model: data.model ?? prev?.model,
+        uptime: data.uptime ?? prev?.uptime
+      }));
       if (data?.dryRun !== undefined) setDryRun(Boolean(data.dryRun));
       if (data?.model) {
         setModelRouting((prev) => ({ ...prev, primaryModel: data.model }));
